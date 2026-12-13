@@ -1816,6 +1816,27 @@ async def api_add_profile(request: Request) -> JSONResponse:
     return JSONResponse(snap)
 
 
+@app.post("/api/profiles/delete")
+async def api_delete_profile(request: Request) -> JSONResponse:
+    body = await request.json()
+    raw_id = str(body.get("id") or "").strip()
+    if not raw_id or not re.match(r"^[a-zA-Z0-9_-]{1,32}$", raw_id):
+        raise HTTPException(status_code=400, detail="Profile ID must match ^[a-zA-Z0-9_-]{1,32}$.")
+    if raw_id.lower() == "default":
+        raise HTTPException(status_code=400, detail="Cannot delete default profile.")
+    profiles = state.config.setdefault("profiles", {"root_dir": str(PROFILES_DIR), "active": "default", "items": {}})
+    items = profiles.setdefault("items", {})
+    matched_keys = [k for k in list(items.keys()) if str(k).lower() == raw_id.lower()]
+    for k in matched_keys:
+        items.pop(k, None)
+    if str(profiles.get("active") or "").strip().lower() == raw_id.lower():
+        profiles["active"] = "default"
+    save_config(state.config)
+    snap = state.snapshot()
+    await state.broadcast_companion({"type": "STATE", "state": snap})
+    return JSONResponse({"ok": True, "deleted": raw_id, "state": snap})
+
+
 @app.post("/api/profiles/switch")
 async def api_switch_profile(request: Request) -> JSONResponse:
     body = await request.json()
