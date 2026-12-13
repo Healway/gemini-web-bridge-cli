@@ -64,7 +64,22 @@
     const wsUrl = boot.wsUrl || stored.wsUrl || 'ws://127.0.0.1:18765/ws/extension';
     const httpUrl = boot.httpUrl || stored.httpUrl || 'http://127.0.0.1:18765';
     const token = boot.token || stored.token || '';
-    const profileId = boot.profileId || stored.profileId || 'default';
+    // Allow explicit #gwb_profile=<id> launch fragment on a Gemini tab to bind/heal this window's profileId.
+    let hintedProfile = '';
+    try {
+      const tabs = await chrome.tabs.query({ url: ['https://gemini.google.com/*'] });
+      for (const t of tabs || []) {
+        const m = t && t.url && /#gwb_profile=([a-zA-Z0-9_-]{1,32})\b/.exec(t.url);
+        if (m && m[1]) {
+          hintedProfile = m[1];
+          break;
+        }
+      }
+    } catch (e) { /* ignore */ }
+
+    // Keep each isolated browser profile's bound profileId once stored so launching
+    // another profile never hijacks this window's identity via shared bridge-bootstrap.js.
+    const profileId = hintedProfile || stored.profileId || boot.profileId || 'default';
 
     if (boot.token && (stored.token !== boot.token || stored.profileId !== profileId || stored.wsUrl !== wsUrl)) {
       try {
