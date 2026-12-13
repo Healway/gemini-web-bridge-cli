@@ -227,7 +227,10 @@ flowchart LR
 
 This bridge is **not locked** to `local-shell-mcp` — it works with **any** MCP Connector registered in your Gemini Web account:
 - Run `/ui` → **MCP Connector Auto-Prefix** to change `App Name` / `Chip Query` live without restarting;
-- Or choose **`Manual (/mcp)`** mode and simply type `@AnyConnectorName ...` in any prompt to mix multiple MCP tools freely.
+- Or choose **`Manual (/mcp)`** mode (the out-of-the-box default in `config.example.json`) and simply type `@AnyConnectorName ...` in any prompt to mix multiple MCP tools freely.
+
+> [!IMPORTANT]
+> **Connector Name Must Match Your Gemini Web Setting**: The template prefills `App Name = Local Shell Mcp` and `Chip Query = Local` as an example (with `mode = manual`, so it won't auto-inject until you enable `First Turn` / `Always` or use `/mcp`). If you named your Connector something shorter or different in Gemini Web (for example **`LSM`**), open `/ui` and update **both** `App Name` and `Chip Query` (e.g., both set to `LSM`) so the `@` chip triggers cleanly on the first turn.
 
 ### Personal, Single-Machine `local-shell-mcp` (LSM) Guide (No Mesh / No VPS)
 

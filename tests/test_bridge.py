@@ -297,8 +297,9 @@ def test_bridge_api_and_mock_extension_e2e(tmp_path: Path, monkeypatch: pytest.M
             assert "[Generated Image 1](file:///" in full_reply
             assert frames[-1]["usageMetadata"]["totalTokenCount"] > 0
             assert recorded_commands[-1]["prefixConfig"]["apply"] is True
-            assert recorded_commands[-1]["prefixConfig"]["app_name"] == "Local Shell Mcp"
-            assert recorded_commands[-1]["prefixConfig"]["chip_query"] == "Local"
+            expected_mcp = srv.state.config.get("mcp_prefix", {})
+            assert recorded_commands[-1]["prefixConfig"]["app_name"] == expected_mcp.get("app_name", "Local Shell Mcp")
+            assert recorded_commands[-1]["prefixConfig"]["chip_query"] == expected_mcp.get("chip_query", "Local")
 
             # B) /raw and /web bypass MCP prefix
             t = threading.Thread(target=mock_ext_responder, args=(2,))
