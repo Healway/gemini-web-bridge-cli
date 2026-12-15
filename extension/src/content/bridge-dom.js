@@ -158,16 +158,22 @@
         visible.push(c);
       }
     }
-    // React/Neon UI confirmation cards: require both primary and at least one secondary enabled button
+    // React/Neon UI confirmation cards: walk up up to 4 ancestors to find sibling secondary action buttons
     const reactPrimaryBtns = rootEl.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
     for (const btn of reactPrimaryBtns) {
       if (!isVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-      const card = btn.parentElement;
-      if (!card || seen.has(card)) continue;
-      const secBtns = Array.from(card.querySelectorAll('button[data-testid^="confirmation-secondary-button-"]')).filter(function (b) {
-        return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
-      });
-      if (secBtns.length >= 1) {
+      let card = null;
+      let cur = btn.parentElement;
+      for (let depth = 0; cur && cur !== document.body && depth < 4; depth++, cur = cur.parentElement) {
+        const secBtns = Array.from(cur.querySelectorAll('button[data-testid^="confirmation-secondary-button-"]')).filter(function (b) {
+          return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+        });
+        if (secBtns.length >= 1) {
+          card = cur;
+          break;
+        }
+      }
+      if (card && !seen.has(card)) {
         seen.add(card);
         visible.push(card);
       }
