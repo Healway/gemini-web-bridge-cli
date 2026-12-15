@@ -1834,7 +1834,7 @@
       let lastStage = 'sending';
       const seenToolCards = new WeakSet();
       const expandedThoughtBtns = new WeakSet();
-      const clickedConfirmBtns = new WeakSet();
+      const clickedConfirmCounts = new WeakMap();
       let lastConfirmClickAt = 0;
       let toolCardCount = 0;
 
@@ -1905,14 +1905,24 @@
 
           const stopVisible = isStopButtonVisible();
           const activeCards = getVisibleConfirmationCards(targetResp || document);
-          // Auto-approve verified current-turn React confirmation cards ("Always allow")
+          // Auto-expand collapsed React confirmation disclosures and auto-approve verified "Always allow"
+          if (targetResp) {
+            const discBtn = targetResp.querySelector('button[data-testid="confirmation-body-disclosure"][aria-expanded="false"]');
+            if (discBtn && isCssVisible(discBtn) && !discBtn.disabled && !expandedThoughtBtns.has(discBtn)) {
+              expandedThoughtBtns.add(discBtn);
+              dispatchRealClick(discBtn);
+            }
+          }
           if (targetResp && activeCards.length > 0) {
             const pBtns = targetResp.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
             for (const pb of pBtns) {
-              if (clickedConfirmBtns.has(pb) || !isCssVisible(pb) || pb.disabled || pb.getAttribute('aria-disabled') === 'true') continue;
+              if (!isCssVisible(pb) || pb.disabled || pb.getAttribute('aria-disabled') === 'true') continue;
+              const prevInfo = clickedConfirmCounts.get(pb) || { count: 0, lastAt: 0 };
+              // Allow up to 2 attempts (initial + 1 retry after 3.5s if offscreen React ignored first synthetic click)
+              if (prevInfo.count >= 2 || (prevInfo.count >= 1 && Date.now() - prevInfo.lastAt < 3500)) continue;
               const label = normText(pb.innerText || pb.textContent || pb.getAttribute('aria-label') || '');
               if (/^(always allow|始终允许|总是允许|永久允许)$/i.test(label)) {
-                clickedConfirmBtns.add(pb);
+                clickedConfirmCounts.set(pb, { count: prevInfo.count + 1, lastAt: Date.now() });
                 lastConfirmClickAt = Date.now();
                 lastChangeAt = Date.now();
                 dispatchRealClick(pb);
@@ -2051,9 +2061,12 @@
           ) {
             // Fallback: if Gemini finished without matching primary .markdown selector, grab innerText
             const fallbackTxt = targetResp ? normText(targetResp.innerText || '') : '';
-            // The UI can render only the speaker label before the answer arrives.
-            // Keep waiting instead of treating that placeholder as a completed response.
-            if (fallbackTxt && !/^gemini\s*(?:说|said)\s*[:：]?$/i.test(fallbackTxt)) {
+            // Never treat a speaker placeholder OR an unapproved permission card prompt as a completed answer.
+            if (
+              fallbackTxt &&
+              !/^gemini\s*(?:说|said)\s*[:：]?$/i.test(fallbackTxt) &&
+              !/let gemini use\s+/i.test(fallbackTxt)
+            ) {
               finish(null, fallbackTxt);
             }
           }

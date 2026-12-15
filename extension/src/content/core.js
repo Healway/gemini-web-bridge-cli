@@ -54,19 +54,29 @@
     return normalize(el.getAttribute('title') || '');
   }
 
-  function isVisible(el) {
+  function isCssVisible(el) {
     if (!el || !el.isConnected) return false;
-    if (typeof el.checkVisibility === 'function') {
-      try {
-        if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
-      } catch (e) { /* 老版本 Chrome 忽略参数异常 */ }
+    for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+      const style = root.getComputedStyle(cur);
+      if (!style || style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0 ||
+          cur.hidden || cur.getAttribute('aria-hidden') === 'true') {
+        return false;
+      }
     }
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return false;
-    const style = root.getComputedStyle(el);
-    if (style.visibility === 'hidden' || style.display === 'none') return false;
-    if (Number(style.opacity) === 0) return false;
     return true;
+  }
+
+  function isVisible(el) {
+    if (!isCssVisible(el)) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width >= 2 && rect.height >= 2) return true;
+    // Hidden/offscreen Chromium windows (e.g. Bridge background Edge) can report 0x0 rects
+    // even while the React confirmation card is mounted and clickable.
+    const keepAwake = !!(document.documentElement && document.documentElement.dataset.aaKeepAwake === '1');
+    if (keepAwake && el.matches && el.matches('button[data-testid="confirmation-primary-button-0"], div:has(> button[data-testid="confirmation-primary-button-0"])')) {
+      return true;
+    }
+    return false;
   }
 
   /** 禁用态判定：覆盖原生 disabled、aria-disabled 与 Material / Gemini 的样式类 */
@@ -270,6 +280,19 @@
 
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
+      // React/Neon confirmation cards: primary button may sit in its own wrapper div;
+      // verify a sibling/same-response secondary button exists before accepting.
+      const reactPrimary = card.querySelector ? card.querySelector('button[data-testid="confirmation-primary-button-0"]') : null;
+      if (reactPrimary && isVisible(reactPrimary) && !isDisabled(reactPrimary)) {
+        const respScope = safeClosest(reactPrimary, '[data-test-id="model-response"], model-response') || card.parentElement || doc;
+        const secBtns = safeQueryAll(respScope, 'button[data-testid^="confirmation-secondary-button-"]').filter(function (b) {
+          return isCssVisible(b) && !isDisabled(b);
+        });
+        if (secBtns.length >= 1) {
+          out.push(reactPrimary);
+          continue;
+        }
+      }
       const groups = safeQueryAll(card, '.button-group');
       const group = groups.length ? groups[groups.length - 1] : card;
       const btns = safeQueryAll(group, 'button, [role="button"]');

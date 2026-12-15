@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Always Allow 自动确认 + Gemini Bridge",
-  "version": "1.3.12",
+  "version": "1.3.13",
   "description": "在已配置规则的页面自动点击工具授权确认卡片中的允许按钮，并将 gemini.google.com 桥接至本地 agy CLI 与 Companion 面板。",
   "minimum_chrome_version": "116",
   "permissions": [
