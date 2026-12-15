@@ -1262,6 +1262,19 @@
     return md.replace(/\n{3,}/g, '\n\n').trim();
   }
 
+  function countSourceChips(container) {
+    if (!container) return 0;
+    const seen = new Set();
+    const sourceLinks = container.querySelectorAll(
+      'source-footnote a[href^="http"], sources-carousel a[href^="http"], .citation-chip a[href^="http"], [data-test-id*="source"] a[href^="http"]'
+    );
+    for (const a of sourceLinks) {
+      const href = a.getAttribute('href');
+      if (href) seen.add(href);
+    }
+    return seen.size;
+  }
+
   /* ----------------------------------------------- Image Output Capture */
 
   async function captureResponseImages(container, minPx) {
@@ -1558,6 +1571,7 @@
           type: 'TURN_ERROR',
           turnId: this.turnId,
           code: code || 'turn_error',
+          dispatchPhase: this.promptSubmitted ? 'failed_after_submit' : 'preflight_rejected',
           error: String(error || 'Unknown error')
         });
       },
@@ -1595,6 +1609,30 @@
       }
       turnState.editor = editor;
       if (turnState.cancelled) return;
+
+      // Guarded MCP preflight: never overwrite an unsent user draft or leak leftover attachments/tool chips
+      if (payload.guardedMcp) {
+        const draftText = normText(editor.innerText || '');
+        if (draftText) {
+          turnState.emitError('composer_dirty', 'Gemini composer contains an unsent user draft; refusing to overwrite on guarded turn.');
+          return;
+        }
+        const composerRoot = editor.closest('form, .input-area-container, rich-textarea, [class*="input-area"]') || editor.parentElement;
+        if (payload.disallowAttachments && composerRoot) {
+          const att = composerRoot.querySelector('img[src^="blob:"], img[src^="data:"], [data-test-id*="attachment"], .file-preview, .attachment-chip');
+          if (att) {
+            turnState.emitError('composer_dirty', 'Gemini composer contains pre-existing attachments on text-only guarded turn.');
+            return;
+          }
+        }
+        if (!(prefixConfig && prefixConfig.apply)) {
+          const chip = editor.querySelector('[contenteditable="false"], .mention-chip, [data-test-id*="extension-chip"]');
+          if (chip) {
+            turnState.emitError('composer_dirty', 'Gemini composer contains a leftover tool chip on non-MCP guarded turn.');
+            return;
+          }
+        }
+      }
 
       const existingResponses = getResponseContainers();
       const beforeRespCount = existingResponses.length;
@@ -1998,6 +2036,8 @@
         turnId: turnId,
         finalText: lastText,
         toolCards: toolCardCount,
+        sourceChipsCount: countSourceChips(targetResp),
+        url: location.href,
         activeModel: getActiveModelLabel()
       });
     } catch (err) {

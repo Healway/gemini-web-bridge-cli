@@ -152,6 +152,7 @@ class ExtensionConnection:
     chat_mode: str = ""
     aa_stats: Dict[str, Any] = field(default_factory=lambda: {"totalClicks": 0, "todayClicks": 0})
     editor_ready: bool = False
+    capabilities: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -326,6 +327,7 @@ class BridgeState:
         return {
             "ok": True,
             "bridge_version": BRIDGE_VERSION,
+            "capabilities": {"guarded_mcp_turn": True},
             "min_extension_version": MIN_EXTENSION_VERSION,
             "extension_outdated": ext_outdated,
             "update": cached_update.to_dict() if cached_update else None,
@@ -557,6 +559,11 @@ async def execute_web_turn(
     new_chat: bool = False,
     model_alias: str = "gemini-web",
     count_in_session: bool = True,
+    require_existing_tab: bool = False,
+    guarded_mcp: bool = False,
+    disallow_attachments: bool = False,
+    preferred_mode_override: Optional[str] = None,
+    request_id: str = "",
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Send a prompt to Gemini Web via extension WS and yield typed events."""
     turn_id = "turn_" + uuid.uuid4().hex[:12]
@@ -568,16 +575,25 @@ async def execute_web_turn(
     media_cfg = state.config.get("media") or {}
     timeout_s = float(stream_cfg.get("turn_timeout_s") or 600)
 
+    preferred_mode = (
+        str(preferred_mode_override).lower()
+        if preferred_mode_override
+        else str(state.config.get("gemini_mode") or "task").lower()
+    )
     payload = {
         "type": "SEND_PROMPT",
         "turnId": turn_id,
+        "requestId": request_id or None,
         "text": prompt_text,
         "images": images,
         "newChat": new_chat,
+        "requireExistingTab": bool(require_existing_tab),
+        "guardedMcp": bool(guarded_mcp),
+        "disallowAttachments": bool(disallow_attachments),
         "settleMs": max(800, int(stream_cfg.get("settle_ms") or 1000)),
         "turnTimeoutS": int(timeout_s),
         "minCapturePx": int(media_cfg.get("min_capture_px") or 128),
-        "preferredMode": str(state.config.get("gemini_mode") or "task").lower(),
+        "preferredMode": preferred_mode,
         "prefixConfig": {
             "apply": apply_prefix,
             "app_name": mcp.get("app_name", "Local Shell Mcp"),
@@ -651,9 +667,15 @@ async def execute_web_turn(
             elif ev_type == "TURN_ERROR":
                 code = ev.get("code") or "turn_error"
                 err_msg = ev.get("error") or "Unknown Gemini Web error"
+                dispatch_phase = str(ev.get("dispatchPhase") or "")
                 state.session.last_failed_prompt = prompt_text
                 state.session.last_error = f"[{code}] {err_msg}"
-                yield {"kind": "error", "code": code, "error": err_msg}
+                yield {
+                    "kind": "error",
+                    "code": code,
+                    "error": err_msg,
+                    "dispatch_phase": dispatch_phase,
+                }
                 return
             elif ev_type == "TURN_DONE":
                 final_text = ev.get("finalText") or out_text_acc
@@ -704,12 +726,16 @@ async def execute_web_turn(
                     )
 
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                source_chips_count = int(ev.get("sourceChipsCount") or 0)
+                conv_url = str(ev.get("url") or ext.url or "")
                 yield {
                     "kind": "done",
                     "final_text": final_text,
                     "tool_cards": tool_cards,
                     "in_tokens": in_tokens,
                     "out_tokens": out_tokens,
+                    "source_chips_count": source_chips_count,
+                    "conversation_url": conv_url,
                 }
                 return
     finally:
@@ -792,12 +818,267 @@ def context_guard_footer() -> str:
     return ""
 
 
+_GUARDED_MCP_KEYS = frozenset(
+    {
+        "x_guarded_mcp",
+        "x_mcp_prefix",
+        "x_allow_local_attachments",
+        "x_require_existing_tab",
+        "x_new_chat",
+        "x_expected_profile",
+        "x_request_id",
+        "x_preferred_mode",
+    }
+)
+
+
+def _parse_guarded_mcp_options(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Strictly parse and validate optional U8.1a guarded MCP control fields."""
+    if not isinstance(body, dict) or not any(k in body for k in _GUARDED_MCP_KEYS):
+        return None
+
+    def _strict_bool(key: str, default: bool) -> bool:
+        if key not in body or body[key] is None:
+            return default
+        val = body[key]
+        if not isinstance(val, bool):
+            raise HTTPException(status_code=400, detail=f"Field '{key}' must be a boolean.")
+        return val
+
+    guarded_flag = _strict_bool("x_guarded_mcp", True)
+    prefix_raw = body.get("x_mcp_prefix", "auto")
+    if prefix_raw is None:
+        prefix_mode = "auto"
+    elif isinstance(prefix_raw, str) and prefix_raw.strip().lower() in {"on", "off", "auto"}:
+        prefix_mode = prefix_raw.strip().lower()
+    else:
+        raise HTTPException(status_code=400, detail="Field 'x_mcp_prefix' must be 'on', 'off', or 'auto'.")
+
+    allow_local_attachments = _strict_bool("x_allow_local_attachments", False if guarded_flag else True)
+    require_existing_tab = _strict_bool("x_require_existing_tab", guarded_flag)
+    new_chat = _strict_bool("x_new_chat", False)
+
+    expected_profile = ""
+    if "x_expected_profile" in body and body["x_expected_profile"] is not None:
+        if not isinstance(body["x_expected_profile"], str):
+            raise HTTPException(status_code=400, detail="Field 'x_expected_profile' must be a string.")
+        expected_profile = body["x_expected_profile"].strip()
+
+    request_id = ""
+    if "x_request_id" in body and body["x_request_id"] is not None:
+        if not isinstance(body["x_request_id"], str):
+            raise HTTPException(status_code=400, detail="Field 'x_request_id' must be a string.")
+        request_id = body["x_request_id"].strip()[:128]
+    if not request_id:
+        request_id = "mcp_" + uuid.uuid4().hex[:12]
+
+    preferred_mode = ""
+    if "x_preferred_mode" in body and body["x_preferred_mode"] is not None:
+        pm = body["x_preferred_mode"]
+        if not isinstance(pm, str) or pm.strip().lower() not in {"chat", "task", "keep"}:
+            raise HTTPException(status_code=400, detail="Field 'x_preferred_mode' must be 'chat', 'task', or 'keep'.")
+        preferred_mode = pm.strip().lower()
+
+    return {
+        "guarded": guarded_flag,
+        "mcp_prefix": prefix_mode,
+        "allow_local_attachments": allow_local_attachments,
+        "require_existing_tab": require_existing_tab,
+        "new_chat": new_chat,
+        "expected_profile": expected_profile,
+        "request_id": request_id,
+        "preferred_mode": preferred_mode,
+    }
+
+
+def _map_bridge_error_code(code: str, error_msg: str) -> str:
+    low_code = (code or "").strip().lower()
+    low_msg = (error_msg or "").strip().lower()
+    if low_code in {"no_tab", "offline", "ws_disconnected", "no_editor"} or "no https://gemini.google.com tab" in low_msg:
+        return "no_tab" if low_code == "no_tab" or "no https://gemini.google.com tab" in low_msg else "offline"
+    if low_code in {"busy", "composer_dirty"}:
+        return "busy" if low_code == "busy" else "composer_dirty"
+    if low_code in {"rate_limited", "quota_exceeded"} or "rate limit" in low_msg or "quota" in low_msg:
+        return "rate_limited"
+    if low_code in {"relogin_required", "auth_required"} or "sign in" in low_msg or "login" in low_msg:
+        return "relogin_required"
+    return low_code or "turn_error"
+
+
 async def stream_turn_chunks(
     body: Dict[str, Any],
     model_alias: str,
+    *,
+    guarded_options: Optional[Dict[str, Any]] = None,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Core turn processor yielding Gemini GenerateContentResponse chunks."""
-    parsed = extract_latest_user_turn(body)
+    allow_local_att = True if guarded_options is None else bool(guarded_options.get("allow_local_attachments", False))
+    parsed = extract_latest_user_turn(body, allow_local_attachments=allow_local_att)
+    if guarded_options is not None:
+        req_id = str(guarded_options.get("request_id") or "")
+        if not allow_local_att and parsed.images:
+            yield {
+                "guarded_error": {
+                    "error_code": "invalid_args",
+                    "dispatch_outcome": "preflight_rejected",
+                    "request_id": req_id,
+                    "error": "Attachments are not allowed on text-only guarded MCP turns.",
+                }
+            }
+            return
+        if state.turn_lock.locked():
+            yield {
+                "guarded_error": {
+                    "error_code": "busy",
+                    "dispatch_outcome": "preflight_rejected",
+                    "request_id": req_id,
+                    "error": "Gemini Web tab is busy generating another response.",
+                }
+            }
+            return
+        async with state.turn_lock:
+            ext = state.get_active_extension()
+            if ext is None:
+                yield {
+                    "guarded_error": {
+                        "error_code": "offline",
+                        "dispatch_outcome": "preflight_rejected",
+                        "request_id": req_id,
+                        "error": "Gemini Web Bridge extension is not connected.",
+                    }
+                }
+                return
+            expected_profile = str(guarded_options.get("expected_profile") or "")
+            if expected_profile and ext.profile_id != expected_profile:
+                yield {
+                    "guarded_error": {
+                        "error_code": "offline",
+                        "dispatch_outcome": "preflight_rejected",
+                        "request_id": req_id,
+                        "error": f"Active bridge profile '{ext.profile_id}' does not match expected '{expected_profile}'.",
+                    }
+                }
+                return
+            if isinstance(ext.capabilities, dict) and ext.capabilities and not ext.capabilities.get("guarded_mcp_turn"):
+                yield {
+                    "guarded_error": {
+                        "error_code": "mode_mismatch",
+                        "dispatch_outcome": "preflight_rejected",
+                        "request_id": req_id,
+                        "error": "Connected extension does not advertise guarded_mcp_turn capability.",
+                    }
+                }
+                return
+            req_existing_tab = bool(guarded_options.get("require_existing_tab", True))
+            if guarded_options.get("new_chat"):
+                try:
+                    new_payload: Dict[str, Any] = {"type": "NEW_CHAT"}
+                    if req_existing_tab:
+                        new_payload["requireExistingTab"] = True
+                    opened = await state.send_ext_request(ext, new_payload, timeout_s=30.0)
+                    if opened.get("type") != "NEW_CHAT_DONE" or not opened.get("ok"):
+                        err_code = _map_bridge_error_code(str(opened.get("code") or ""), str(opened.get("error") or ""))
+                        yield {
+                            "guarded_error": {
+                                "error_code": err_code,
+                                "dispatch_outcome": "preflight_rejected",
+                                "request_id": req_id,
+                                "error": str(opened.get("error") or "Could not reset Gemini Web conversation.")[:240],
+                            }
+                        }
+                        return
+                except Exception as exc:
+                    yield {
+                        "guarded_error": {
+                            "error_code": "offline",
+                            "dispatch_outcome": "preflight_rejected",
+                            "request_id": req_id,
+                            "error": f"Failed to reset Gemini Web conversation: {exc}",
+                        }
+                    }
+                    return
+                state.session.reset()
+                state.session.pending_handoff_brief = ""
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+
+            prefix_mode = str(guarded_options.get("mcp_prefix") or "auto")
+            if prefix_mode == "on":
+                apply_prefix = True
+            elif prefix_mode == "off":
+                apply_prefix = False
+            else:
+                apply_prefix = _should_apply_prefix(None)
+
+            prompt_to_send = parsed.text
+            usage_meta = {
+                "promptTokenCount": estimate_tokens(prompt_to_send),
+                "candidatesTokenCount": 0,
+                "totalTokenCount": estimate_tokens(prompt_to_send),
+            }
+            async for ev in execute_web_turn(
+                ext,
+                prompt_to_send,
+                parsed.images,
+                apply_prefix=apply_prefix,
+                new_chat=False,
+                model_alias=model_alias,
+                require_existing_tab=req_existing_tab,
+                guarded_mcp=bool(guarded_options.get("guarded", True)),
+                disallow_attachments=not allow_local_att,
+                preferred_mode_override=str(guarded_options.get("preferred_mode") or "") or None,
+                request_id=req_id,
+            ):
+                if ev["kind"] == "thought":
+                    yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
+                elif ev["kind"] == "delta":
+                    yield build_gemini_chunk(ev["text"], model_version=model_alias)
+                elif ev["kind"] == "error":
+                    raw_code = str(ev.get("code") or "turn_error")
+                    err_text = str(ev.get("error") or "Gemini Web turn failed")
+                    mapped_code = _map_bridge_error_code(raw_code, err_text)
+                    phase = str(ev.get("dispatch_phase") or "")
+                    if phase in {"preflight_rejected", "failed_after_submit", "submission_uncertain"}:
+                        outcome = phase
+                    elif raw_code in {"timeout", "ws_disconnected"}:
+                        outcome = "submission_uncertain"
+                    elif mapped_code in {"no_tab", "offline", "busy", "composer_dirty"}:
+                        outcome = "preflight_rejected"
+                    else:
+                        outcome = "failed_after_submit"
+                    yield {
+                        "guarded_error": {
+                            "error_code": mapped_code,
+                            "dispatch_outcome": outcome,
+                            "request_id": req_id,
+                            "error": err_text,
+                        }
+                    }
+                    return
+                elif ev["kind"] == "done":
+                    in_t = int(ev.get("in_tokens") or 0)
+                    out_t = int(ev.get("out_tokens") or 0)
+                    usage_meta = {
+                        "promptTokenCount": in_t,
+                        "candidatesTokenCount": out_t,
+                        "totalTokenCount": in_t + out_t,
+                    }
+                    chips = int(ev.get("source_chips_count") or 0)
+                    chunk_done = build_gemini_chunk(
+                        "",
+                        finish_reason="STOP",
+                        usage_metadata=usage_meta,
+                        model_version=model_alias,
+                    )
+                    chunk_done["guarded_meta"] = {
+                        "request_id": req_id,
+                        "source_chips_count": chips,
+                        "citations_observed": chips > 0,
+                        "conversation_url": str(ev.get("conversation_url") or ""),
+                        "mcp_prefix_applied": apply_prefix,
+                    }
+                    yield chunk_done
+                    return
+        return
     if parsed.dropped_bytes:
         logger.info("Dropped %d bytes of agy tools/systemInstruction for model=%s", parsed.dropped_bytes, model_alias)
     # agy interactive TUI fires a parallel background request on gemini-*-flash-lite-* (e.g.
@@ -1271,6 +1552,7 @@ async def openai_chat_completions(request: Request):
     stream = bool(body.get("stream", False))
     stream_opts = body.get("stream_options") or {}
     include_usage = bool(isinstance(stream_opts, dict) and stream_opts.get("include_usage"))
+    guarded_options = _parse_guarded_mcp_options(body)
 
     gemini_body = openai_chat_to_gemini_body(body)
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
@@ -1280,7 +1562,23 @@ async def openai_chat_completions(request: Request):
         async def openai_sse_gen() -> AsyncGenerator[str, None]:
             sent_role = False
             last_usage: Optional[Dict[str, int]] = None
-            async for chunk in stream_turn_chunks(gemini_body, model_name):
+            guarded_meta: Optional[Dict[str, Any]] = None
+            async for chunk in stream_turn_chunks(gemini_body, model_name, guarded_options=guarded_options):
+                if isinstance(chunk.get("guarded_error"), dict):
+                    gerr = chunk["guarded_error"]
+                    yield format_openai_sse_frame(
+                        {
+                            "ok": False,
+                            "error": gerr.get("error") or "Guarded MCP turn failed",
+                            "error_code": gerr.get("error_code") or "turn_error",
+                            "dispatch_outcome": gerr.get("dispatch_outcome") or "failed_after_submit",
+                            "request_id": gerr.get("request_id") or "",
+                        }
+                    )
+                    yield format_openai_sse_done()
+                    return
+                if isinstance(chunk.get("guarded_meta"), dict):
+                    guarded_meta = chunk["guarded_meta"]
                 if chunk.get("usageMetadata"):
                     last_usage = chunk["usageMetadata"]
                 cands = chunk.get("candidates") or []
@@ -1313,15 +1611,16 @@ async def openai_chat_completions(request: Request):
                         )
                     yield format_openai_sse_frame(frame)
 
-            yield format_openai_sse_frame(
-                build_openai_stream_chunk(
-                    completion_id,
-                    model_name,
-                    created,
-                    finish_reason="stop",
-                    usage_metadata=last_usage if include_usage else None,
-                )
+            final_frame = build_openai_stream_chunk(
+                completion_id,
+                model_name,
+                created,
+                finish_reason="stop",
+                usage_metadata=last_usage if include_usage else None,
             )
+            if guarded_meta is not None:
+                final_frame["x_bridge_meta"] = guarded_meta
+            yield format_openai_sse_frame(final_frame)
             yield format_openai_sse_done()
 
         return StreamingResponse(
@@ -1333,7 +1632,24 @@ async def openai_chat_completions(request: Request):
     answer_parts: List[str] = []
     thought_parts: List[str] = []
     last_usage: Optional[Dict[str, int]] = None
-    async for chunk in stream_turn_chunks(gemini_body, model_name):
+    guarded_meta: Optional[Dict[str, Any]] = None
+    async for chunk in stream_turn_chunks(gemini_body, model_name, guarded_options=guarded_options):
+        if isinstance(chunk.get("guarded_error"), dict):
+            gerr = chunk["guarded_error"]
+            ec = str(gerr.get("error_code") or "turn_error")
+            status_code = 503 if ec in {"offline", "no_tab"} else 409 if ec in {"busy", "composer_dirty"} else 429 if ec == "rate_limited" else 400 if ec in {"invalid_args", "mode_mismatch"} else 502
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": gerr.get("error") or "Guarded MCP turn failed",
+                    "error_code": ec,
+                    "dispatch_outcome": gerr.get("dispatch_outcome") or "failed_after_submit",
+                    "request_id": gerr.get("request_id") or "",
+                },
+                status_code=status_code,
+            )
+        if isinstance(chunk.get("guarded_meta"), dict):
+            guarded_meta = chunk["guarded_meta"]
         if chunk.get("usageMetadata"):
             last_usage = chunk["usageMetadata"]
         cands = chunk.get("candidates") or []
@@ -1351,15 +1667,16 @@ async def openai_chat_completions(request: Request):
             else:
                 answer_parts.append(txt)
 
-    return JSONResponse(
-        build_openai_chat_completion(
-            model=model_name,
-            content="".join(answer_parts),
-            reasoning_content="".join(thought_parts),
-            usage_metadata=last_usage,
-            completion_id=completion_id,
-        )
+    resp_payload = build_openai_chat_completion(
+        model=model_name,
+        content="".join(answer_parts),
+        reasoning_content="".join(thought_parts),
+        usage_metadata=last_usage,
+        completion_id=completion_id,
     )
+    if guarded_meta is not None:
+        resp_payload["x_bridge_meta"] = guarded_meta
+    return JSONResponse(resp_payload)
 
 
 @app.get("/v1beta/models/{model_name}")
@@ -1569,6 +1886,8 @@ async def extension_websocket(ws: WebSocket) -> None:
                     if state.session.est_input_tokens == 0:
                         state.session.est_input_tokens = msg["userTurns"] * 1200
                 conn.editor_ready = bool(msg.get("editorReady", conn.editor_ready))
+                if isinstance(msg.get("capabilities"), dict):
+                    conn.capabilities = dict(msg["capabilities"])
                 req_id = msg.get("requestId")
                 if req_id and req_id in state.pending_requests and not state.pending_requests[req_id].done():
                     state.pending_requests[req_id].set_result(msg)
@@ -2291,12 +2610,38 @@ async def api_refresh_usage() -> JSONResponse:
 
 
 @app.post("/api/session/new")
-async def api_new_chat() -> JSONResponse:
+async def api_new_chat(request: Request) -> JSONResponse:
+    require_existing_tab = False
+    try:
+        raw_body = await request.body()
+        if raw_body and raw_body.strip():
+            parsed_body = json.loads(raw_body.decode("utf-8"))
+            if isinstance(parsed_body, dict) and "require_existing_tab" in parsed_body:
+                val = parsed_body["require_existing_tab"]
+                if not isinstance(val, bool):
+                    raise HTTPException(status_code=400, detail="Field 'require_existing_tab' must be a boolean.")
+                require_existing_tab = val
+    except HTTPException:
+        raise
+    except Exception:
+        pass
     ext = state.get_active_extension()
     if not ext:
         raise HTTPException(status_code=503, detail="Extension not connected.")
     async with state.turn_lock:
-        resp = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=20.0)
+        payload: Dict[str, Any] = {"type": "NEW_CHAT"}
+        if require_existing_tab:
+            payload["requireExistingTab"] = True
+        resp = await state.send_ext_request(ext, payload, timeout_s=20.0)
+        if resp.get("type") == "COMMAND_ERROR" or resp.get("code") == "no_tab":
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error_code": str(resp.get("code") or "no_tab"),
+                    "error": str(resp.get("error") or "No existing Gemini tab found."),
+                },
+                status_code=503,
+            )
         state.session.reset()
         state.session.pending_handoff_brief = ""
     snap = state.snapshot()

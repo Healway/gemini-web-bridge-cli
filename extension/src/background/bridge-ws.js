@@ -259,7 +259,8 @@
       chatMode: lastTabInfo.chatMode || '',
       userTurns: (tabStatus && typeof tabStatus.userTurns === 'number') ? tabStatus.userTurns : 0,
       aaStats: aaStats,
-      editorReady: !!(tabStatus && tabStatus.editorReady)
+      editorReady: !!(tabStatus && tabStatus.editorReady),
+      capabilities: { guarded_mcp_turn: true }
     }, extra || {}));
   }
 
@@ -471,19 +472,22 @@
       return;
     }
 
-    const tab = await findGeminiTab(type === 'NEW_CHAT' || type === 'SEND_PROMPT');
+    const allowCreate = !msg.requireExistingTab && (type === 'NEW_CHAT' || type === 'SEND_PROMPT');
+    const tab = await findGeminiTab(allowCreate);
     if (!tab || !tab.id) {
       if (msg.turnId) {
         wsSend({
           type: 'TURN_ERROR',
           turnId: msg.turnId,
           code: 'no_tab',
+          dispatchPhase: 'preflight_rejected',
           error: 'No https://gemini.google.com tab found in Chrome profile.'
         });
       } else if (msg.requestId) {
         wsSend({
           type: 'COMMAND_ERROR',
           requestId: msg.requestId,
+          code: 'no_tab',
           error: 'No https://gemini.google.com tab found.'
         });
       }
