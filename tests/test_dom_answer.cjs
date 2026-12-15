@@ -54,7 +54,7 @@ function makeElement(tag) {
   root.getBoundingClientRect = () => ({ width: 0, height: 0 });
   root.parentElement = container;
   root.childNodes = [{ nodeType: 3, nodeValue: answer }];
-  container.querySelectorAll = (sel) => (sel === 'message-content, .model-response-text' ? [root] : []);
+  container.querySelectorAll = (sel) => (sel.includes('message-content') ? [root] : []);
   const extract = context.GeminiBridgeDOM.extractResponseMarkdown;
 
   assert.equal(extract(container), answer, 'zero geometry must not hide a CSS-visible answer');
@@ -66,6 +66,24 @@ function makeElement(tag) {
   container.style.visibility = 'visible';
   root.closest = () => ({ tagName: 'MODEL-THOUGHTS' });
   assert.equal(extract(container), '', 'thinking content must be ignored');
+
+  // React/Neon DOM: data-model-response-turn-id with action bar ignored
+  const reactResp = makeElement('section');
+  reactResp.setAttribute('data-test-id', 'model-response');
+  const reactTurn = makeElement('div');
+  reactTurn.setAttribute('data-model-response-turn-id', 'r_123');
+  reactTurn.parentElement = reactResp;
+  const reactP = makeElement('p');
+  reactP.parentElement = reactTurn;
+  reactP.childNodes = [{ nodeType: 3, nodeValue: 'Neon answer 42' }];
+  const toolbar = makeElement('div');
+  toolbar.setAttribute('role', 'toolbar');
+  toolbar.setAttribute('data-testid', 'chat-response-action-bar');
+  toolbar.parentElement = reactTurn;
+  toolbar.childNodes = [{ nodeType: 3, nodeValue: 'thumb_up copy' }];
+  reactTurn.childNodes = [reactP, toolbar];
+  reactResp.querySelectorAll = (sel) => (sel.includes('data-model-response-turn-id') ? [reactTurn] : []);
+  assert.equal(extract(reactResp), 'Neon answer 42', 'React/Neon response should extract cleanly without toolbar');
 })();
 
 // 2) Early BRIDGE_STOP_TURN before Send click / Promise cleanup (Issue #6)
@@ -169,7 +187,7 @@ async function testLateReflowBeforeTurnDone() {
   msgContent.parentElement = respContainer;
   msgContent.childNodes = [{ nodeType: 3, nodeValue: 'abc' }];
   respContainer.querySelectorAll = (sel) => {
-    if (sel === 'message-content, .model-response-text') return [msgContent];
+    if (sel.includes('message-content')) return [msgContent];
     if (sel === 'img') {
       // Simulate DOM reflow occurring during captureResponseImages()
       if (stage === 'sent') {
@@ -214,7 +232,7 @@ async function testLateReflowBeforeTurnDone() {
       querySelectorAll(sel) {
         if (sel.includes('ql-editor')) return [editor];
         if (sel.includes('Send')) return [sendBtn];
-        if (sel === 'model-response') return responses;
+        if (sel.includes('model-response')) return responses;
         return [];
       },
       querySelector() { return null; },

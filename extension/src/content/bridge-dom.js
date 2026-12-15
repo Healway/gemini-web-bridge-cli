@@ -141,9 +141,11 @@
     return false;
   }
 
-  function getVisibleConfirmationCards() {
-    const cards = document.querySelectorAll('remy-confirmation-card-v2, gem-banner.remy-confirmation-card-v2');
+  function getVisibleConfirmationCards(scopeEl) {
+    const rootEl = scopeEl || document;
+    const cards = rootEl.querySelectorAll('remy-confirmation-card-v2, gem-banner.remy-confirmation-card-v2');
     const visible = [];
+    const seen = new Set();
     for (const c of cards) {
       if (!isVisible(c)) continue;
       // Only count as an active pending approval card if it still has visible action buttons
@@ -151,15 +153,32 @@
       const btns = Array.from(c.querySelectorAll('button')).filter(function (b) {
         return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
       });
-      if (btns.length >= 2) visible.push(c);
+      if (btns.length >= 2) {
+        seen.add(c);
+        visible.push(c);
+      }
+    }
+    // React/Neon UI confirmation cards: require both primary and at least one secondary enabled button
+    const reactPrimaryBtns = rootEl.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
+    for (const btn of reactPrimaryBtns) {
+      if (!isVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+      const card = btn.parentElement;
+      if (!card || seen.has(card)) continue;
+      const secBtns = Array.from(card.querySelectorAll('button[data-testid^="confirmation-secondary-button-"]')).filter(function (b) {
+        return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+      });
+      if (secBtns.length >= 1) {
+        seen.add(card);
+        visible.push(card);
+      }
     }
     return visible;
   }
 
   function getResponseContainers() {
-    const primary = Array.from(document.querySelectorAll('model-response'));
+    const primary = Array.from(document.querySelectorAll('model-response, [data-test-id="model-response"]'));
     if (primary.length) return primary;
-    const secondary = Array.from(document.querySelectorAll('.response-container, message-content'));
+    const secondary = Array.from(document.querySelectorAll('.response-container, message-content, [data-model-response-turn-id]'));
     return secondary;
   }
 
@@ -277,9 +296,14 @@
     const btn = findModelPickerButton();
     if (!btn) return { activeModel: '', thinkingLevel: '' };
     const clone = btn.cloneNode(true);
-    clone.querySelectorAll('mat-icon, svg, .mat-icon').forEach(function (n) { n.remove(); });
+    clone.querySelectorAll('mat-icon, svg, .mat-icon, [aria-hidden="true"]').forEach(function (n) { n.remove(); });
     // Collect distinct text segments to avoid mashing "Neon" + "Medium" into "NeonMedium"
-    const raw = normText(clone.textContent);
+    let raw = normText(clone.textContent);
+    if (!raw) {
+      const aria = normText(btn.getAttribute('aria-label') || '');
+      const am = aria.match(/^selected\s+model\s*:\s*(.+)$/i);
+      if (am) raw = normText(am[1]);
+    }
     const levelRe = /(Minimal|Low|Medium|High|Max|极简|低|中|高|最高)$/i;
     const m = raw.match(levelRe);
     if (m && raw.length > m[1].length) {
@@ -836,7 +860,10 @@
       editor.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
-    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: str }));
+    const finalLen = (editor.innerText || '').trim().length;
+    if (finalLen <= beforeLen) {
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: str }));
+    }
   }
 
   function findMentionPopoverOption(appName) {
@@ -1011,6 +1038,7 @@
     if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'mat-icon' || tag === 'button') return true;
     if (tag === 'remy-confirmation-card-v2' || tag === 'model-thoughts' || tag === 'thought-chip') return true;
     if (el.getAttribute('aria-hidden') === 'true') return true;
+    if (el.getAttribute('role') === 'toolbar' || el.getAttribute('data-testid') === 'chat-response-action-bar') return true;
     const cls = String(el.className || '');
     if (/(copy-button|feedback|action-bar|response-footer|tts-button|visually-hidden|cdk-visually-hidden|sr-only|thoughts-header|code-block-decoration)/i.test(cls)) {
       return true;
@@ -1187,7 +1215,7 @@
 
     // 2) Read Task-mode trajectory & step list appearing BEFORE message-content
     // (e.g. "Explained the definition...", "Translating your query...", "Google Search", "Complete")
-    const firstMsg = container.querySelector('message-content, .model-response-text');
+    const firstMsg = container.querySelector('message-content, .model-response-text, [data-model-response-turn-id]');
     const preAnswerNodes = container.querySelectorAll(
       'button, [role="button"], li, p, span, div'
     );
@@ -1195,7 +1223,7 @@
       if (!isVisible(el)) continue;
       if (firstMsg && (el === firstMsg || firstMsg.contains(el) || el.contains(firstMsg))) continue;
       if (firstMsg && (el.compareDocumentPosition(firstMsg) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
-      if (el.closest('remy-confirmation-card-v2, .response-footer, source-footnote, sources-carousel, .action-bar, .feedback')) continue;
+      if (el.closest('remy-confirmation-card-v2, .response-footer, source-footnote, sources-carousel, .action-bar, .feedback, [data-testid="chat-response-action-bar"], [role="toolbar"]')) continue;
       // Only read leaf-ish text nodes (no nested block children) so we capture each step as a clean separate line
       if (el.querySelector('div, p, li, ul, ol, section, article, button')) continue;
       const clone = el.cloneNode(true);
@@ -1228,7 +1256,10 @@
       });
     };
 
-    const roots = collectNonNested(container.querySelectorAll('message-content, .model-response-text'));
+    let roots = collectNonNested(container.querySelectorAll('message-content, .model-response-text, [data-model-response-turn-id]'));
+    if (!roots.length && container.matches && container.matches('message-content, .model-response-text, [data-model-response-turn-id]')) {
+      roots = collectNonNested([container]);
+    }
     if (!roots.length) {
       return '';
     }
@@ -1839,7 +1870,7 @@
           }
 
           // Count confirmation / tool cards observed during this turn
-          const confCards = document.querySelectorAll('remy-confirmation-card-v2, tool-call-card');
+          const confCards = document.querySelectorAll('remy-confirmation-card-v2, tool-call-card, button[data-testid="confirmation-primary-button-0"]');
           for (const c of confCards) {
             if (!seenToolCards.has(c) && (!targetResp || targetResp.contains(c) || isVisible(c))) {
               seenToolCards.add(c);
@@ -1848,7 +1879,7 @@
           }
 
           const stopVisible = isStopButtonVisible();
-          const activeCards = getVisibleConfirmationCards();
+          const activeCards = getVisibleConfirmationCards(targetResp || document);
           const spinning = hasActiveToolOrThinkingSpinner(targetResp);
 
           if (stopVisible || activeCards.length > 0 || spinning) {

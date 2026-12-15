@@ -134,7 +134,8 @@
       requireContainer: true,
       containerSelectors: [
         'remy-confirmation-card-v2',
-        'gem-banner.remy-confirmation-card-v2'
+        'gem-banner.remy-confirmation-card-v2',
+        'div:has(> button[data-testid="confirmation-primary-button-0"]):has(> button[data-testid^="confirmation-secondary-button-"])'
       ],
       strategies: [
         {
@@ -177,10 +178,10 @@
           id: 's_css_primary',
           type: 'css',
           matchMode: 'exact',
-          value: '.button-group gem-button.primary-button button',
+          value: '.button-group gem-button.primary-button button, button[data-testid="confirmation-primary-button-0"]',
           scope: '',
           enabled: true,
-          note: '结构兜底：Material 主操作按钮。仍须通过容器 + 卡片文案 + 禁用词三重校验'
+          note: '结构兜底：Material/React 主操作按钮。仍须通过容器 + 卡片文案 + 禁用词三重校验'
         }
       ]
     };
@@ -293,13 +294,21 @@
             };
           })
         : [];
+      const containerSelectors = Array.isArray(r.containerSelectors) ? r.containerSelectors.map(String).filter(Boolean) : [];
+      const ruleId = typeof r.id === 'string' && r.id ? r.id : uid('rule_' + idx);
+      if (ruleId === 'gemini') {
+        const reactSel = 'div:has(> button[data-testid="confirmation-primary-button-0"]):has(> button[data-testid^="confirmation-secondary-button-"])';
+        if (containerSelectors.indexOf(reactSel) === -1) {
+          containerSelectors.push(reactSel);
+        }
+      }
       return {
-        id: typeof r.id === 'string' && r.id ? r.id : uid('rule_' + idx),
+        id: ruleId,
         name: r.name == null ? '未命名规则' : String(r.name),
         enabled: r.enabled !== false,
         urlPatterns: Array.isArray(r.urlPatterns) ? r.urlPatterns.map(String).filter(Boolean) : [],
         requireContainer: r.requireContainer !== false,
-        containerSelectors: Array.isArray(r.containerSelectors) ? r.containerSelectors.map(String).filter(Boolean) : [],
+        containerSelectors: containerSelectors,
         strategies: strategies
       };
     });
