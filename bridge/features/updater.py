@@ -33,7 +33,7 @@ except Exception:  # pragma: no cover - optional fallback if httpx not installed
     httpx = None  # type: ignore[assignment]
 
 APP_VERSION = "1.3.3"
-MIN_EXTENSION_VERSION = "1.3.13"
+MIN_EXTENSION_VERSION = "1.3.14"
 
 GITHUB_REPO = "Krittof/gemini-web-bridge-cli"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"

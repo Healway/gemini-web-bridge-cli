@@ -208,7 +208,7 @@ def test_inline_images_pass_through_and_saved_images_returned(monkeypatch: pytes
     body = resp.json()
     assert len(captured["images"]) == 1
     assert captured["images"][0]["filename"] == "ui.png"
-    assert captured["disallow_attachments"] is False
+    assert captured["disallow_attachments"] is True
     # @img: text directive was NOT parsed into a second image
     assert "@img:C:/forbidden/secret.png" in captured["prompt_text"]
     meta = body.get("x_bridge_meta") or {}

@@ -979,12 +979,25 @@
   }
 
   function countAttachmentPreviews() {
-    const previews = document.querySelectorAll(
-      'uploader-file-preview, .file-preview, .image-preview, .attachment-preview, [data-test-id="file-preview"], .input-area-container img[src^="blob:"], .input-area-container img[src^="data:"]'
-    );
+    const area = document.querySelector('input-area-v2, .input-area-container, form') || document;
+    const raw = Array.from(
+      area.querySelectorAll(
+        'uploader-file-preview, .file-preview, .image-preview, .attachment-preview, [data-test-id="file-preview"], img[src^="blob:"], img[src^="data:"]'
+      )
+    ).filter(function (el) {
+      return isVisible(el);
+    });
+    // Deduplicate nested matches (e.g. an <img> inside a .file-preview wrapper counts as 1)
     let count = 0;
-    for (const el of previews) {
-      if (isVisible(el)) count++;
+    for (const el of raw) {
+      let nested = false;
+      for (const other of raw) {
+        if (other !== el && other.contains(el)) {
+          nested = true;
+          break;
+        }
+      }
+      if (!nested) count++;
     }
     return count;
   }
@@ -998,8 +1011,9 @@
     return false;
   }
 
-  async function attachImages(editor, images, turnId) {
+  async function attachImages(editor, images, turnId, turnState) {
     if (!Array.isArray(images) || !images.length) return true;
+    if (turnState && turnState.cancelled) return false;
     sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'uploading', detail: 'Attaching ' + images.length + ' image(s)...' });
 
     const beforeCount = countAttachmentPreviews();
@@ -1020,6 +1034,7 @@
     let appeared = false;
     const pasteDeadline = Date.now() + 2000;
     while (Date.now() < pasteDeadline) {
+      if (turnState && turnState.cancelled) return false;
       if (countAttachmentPreviews() > beforeCount) {
         appeared = true;
         break;
@@ -1029,6 +1044,7 @@
 
     // Fallback: <input type="file">
     if (!appeared) {
+      if (turnState && turnState.cancelled) return false;
       const fileInputs = document.querySelectorAll('input[type="file"]');
       for (const inp of fileInputs) {
         try {
@@ -1040,23 +1056,30 @@
       }
     }
 
-    // Wait up to 20s for all attachment previews to appear and upload spinners to finish
+    // Wait up to 20s for attachment previews to appear and upload spinners to finish
     const targetCount = beforeCount + images.length;
     const uploadDeadline = Date.now() + 20000;
     await sleep(400);
     let uploadedOk = false;
     while (Date.now() < uploadDeadline) {
+      if (turnState && turnState.cancelled) return false;
       if (!hasUploadSpinner() && countAttachmentPreviews() >= targetCount) {
         uploadedOk = true;
         break;
       }
       await sleep(250);
     }
+    if (!uploadedOk && !(turnState && turnState.cancelled)) {
+      // Allow grouped multi-image preview only if at least one new preview settled with no spinner
+      if (!hasUploadSpinner() && countAttachmentPreviews() > beforeCount) {
+        uploadedOk = true;
+      }
+    }
     if (!uploadedOk) {
       return false;
     }
     await sleep(300);
-    return true;
+    return !(turnState && turnState.cancelled);
   }
 
   /* -------------------------------------------- HTML-to-Markdown Engine */
@@ -1716,7 +1739,7 @@
 
       // 1) Attach outbound images (if any)
       if (images.length) {
-        const attachedOk = await attachImages(editor, images, turnId);
+        const attachedOk = await attachImages(editor, images, turnId, turnState);
         if (turnState.cancelled) return;
         if (!attachedOk) {
           turnState.emitError(
@@ -2221,7 +2244,11 @@
             return;
           }
           const imgs = (msg.payload && msg.payload.images) || [];
-          await attachImages(editor, imgs, 'upload_' + Date.now());
+          const attachedOk = await attachImages(editor, imgs, 'upload_' + Date.now(), null);
+          if (!attachedOk) {
+            sendResponse({ ok: false, error: 'Failed to confirm image attachment upload before timeout.' });
+            return;
+          }
           sendResponse({ ok: true });
         } catch (e) {
           sendResponse({ ok: false, error: String(e && e.message || e) });
