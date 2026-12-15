@@ -158,24 +158,18 @@
         visible.push(c);
       }
     }
-    // React/Neon UI confirmation cards: walk up up to 4 ancestors to find sibling secondary action buttons
+    // React/Neon UI confirmation cards: require both primary and secondary enabled buttons in the same response container
     const reactPrimaryBtns = rootEl.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
     for (const btn of reactPrimaryBtns) {
       if (!isVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-      let card = null;
-      let cur = btn.parentElement;
-      for (let depth = 0; cur && cur !== document.body && depth < 4; depth++, cur = cur.parentElement) {
-        const secBtns = Array.from(cur.querySelectorAll('button[data-testid^="confirmation-secondary-button-"]')).filter(function (b) {
-          return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
-        });
-        if (secBtns.length >= 1) {
-          card = cur;
-          break;
-        }
-      }
-      if (card && !seen.has(card)) {
-        seen.add(card);
-        visible.push(card);
+      const respScope = btn.closest('[data-test-id="model-response"], model-response') || rootEl;
+      if (!respScope || seen.has(respScope)) continue;
+      const secBtns = Array.from(respScope.querySelectorAll('button[data-testid^="confirmation-secondary-button-"]')).filter(function (b) {
+        return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+      });
+      if (secBtns.length >= 1) {
+        seen.add(respScope);
+        visible.push(respScope);
       }
     }
     return visible;
@@ -1817,6 +1811,7 @@
       let lastStage = 'sending';
       const seenToolCards = new WeakSet();
       const expandedThoughtBtns = new WeakSet();
+      const clickedConfirmBtns = new WeakSet();
       let toolCardCount = 0;
 
       const emitStage = function (stage, detail) {
@@ -1886,6 +1881,18 @@
 
           const stopVisible = isStopButtonVisible();
           const activeCards = getVisibleConfirmationCards(targetResp || document);
+          // Auto-approve verified current-turn React confirmation cards ("Always allow")
+          if (targetResp && activeCards.length > 0) {
+            const pBtns = targetResp.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
+            for (const pb of pBtns) {
+              if (clickedConfirmBtns.has(pb) || !isVisible(pb) || pb.disabled || pb.getAttribute('aria-disabled') === 'true') continue;
+              const label = normText(pb.innerText || pb.textContent || pb.getAttribute('aria-label') || '');
+              if (/^(always allow|始终允许|总是允许|永久允许)$/i.test(label)) {
+                clickedConfirmBtns.add(pb);
+                dispatchRealClick(pb);
+              }
+            }
+          }
           const spinning = hasActiveToolOrThinkingSpinner(targetResp);
 
           if (stopVisible || activeCards.length > 0 || spinning) {
