@@ -29,6 +29,18 @@
     return String(s || '').replace(/\s+/g, ' ').trim();
   }
 
+  function isCssVisible(el) {
+    if (!el || !el.isConnected) return false;
+    for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+      const style = window.getComputedStyle(cur);
+      if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' ||
+          cur.hidden || cur.getAttribute('aria-hidden') === 'true') {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
     const style = window.getComputedStyle(el);
@@ -159,13 +171,14 @@
       }
     }
     // React/Neon UI confirmation cards: require both primary and secondary enabled buttons in the same response container
+    // Use CSS visibility (not bounding rect) so hidden/background browser windows still detect and approve pending cards.
     const reactPrimaryBtns = rootEl.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
     for (const btn of reactPrimaryBtns) {
-      if (!isVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+      if (!isCssVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
       const respScope = btn.closest('[data-test-id="model-response"], model-response') || rootEl;
       if (!respScope || seen.has(respScope)) continue;
       const secBtns = Array.from(respScope.querySelectorAll('button[data-testid^="confirmation-secondary-button-"]')).filter(function (b) {
-        return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+        return isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
       });
       if (secBtns.length >= 1) {
         seen.add(respScope);
@@ -1885,7 +1898,7 @@
           if (targetResp && activeCards.length > 0) {
             const pBtns = targetResp.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
             for (const pb of pBtns) {
-              if (clickedConfirmBtns.has(pb) || !isVisible(pb) || pb.disabled || pb.getAttribute('aria-disabled') === 'true') continue;
+              if (clickedConfirmBtns.has(pb) || !isCssVisible(pb) || pb.disabled || pb.getAttribute('aria-disabled') === 'true') continue;
               const label = normText(pb.innerText || pb.textContent || pb.getAttribute('aria-label') || '');
               if (/^(always allow|始终允许|总是允许|永久允许)$/i.test(label)) {
                 clickedConfirmBtns.add(pb);
