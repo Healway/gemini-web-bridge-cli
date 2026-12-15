@@ -193,6 +193,9 @@ class BridgeState:
         self.official_usage: Dict[str, Dict[str, Any]] = {}  # profile_id -> usage dict
         self.quota_notices: Dict[str, Dict[str, Any]] = {}  # profile_id -> notice dict
         self.started_at: float = time.time()
+        self.shutdown_requested: bool = False
+        self.uvicorn_server: Any = None
+        self.shutdown_callback: Any = None
 
     def active_profile_id(self) -> str:
         return str((self.config.get("profiles") or {}).get("active") or "default")
@@ -326,8 +329,14 @@ class BridgeState:
 
         return {
             "ok": True,
+            "pid": os.getpid(),
             "bridge_version": BRIDGE_VERSION,
-            "capabilities": {"guarded_mcp_turn": True},
+            "capabilities": {
+                "guarded_mcp_turn": True,
+                "inline_images": True,
+                "lease_watchdog": True,
+                "shutdown_api": True,
+            },
             "min_extension_version": MIN_EXTENSION_VERSION,
             "extension_outdated": ext_outdated,
             "update": cached_update.to_dict() if cached_update else None,
@@ -438,6 +447,106 @@ async def restrict_browser_control_origins(request: Request, call_next):
     return await call_next(request)
 
 
+def _is_lease_pid_alive(pid: int, expected_creation_time_100ns: Optional[int] = None) -> bool:
+    """Check whether a lease holder PID is still alive (guards against Windows PID reuse)."""
+    try:
+        pid_int = int(pid)
+    except Exception:
+        return False
+    if pid_int <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
+        if not handle:
+            return False
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            if exit_code.value != STILL_ACTIVE:
+                return False
+            if expected_creation_time_100ns:
+                c_time = wintypes.FILETIME()
+                e_time = wintypes.FILETIME()
+                k_time = wintypes.FILETIME()
+                u_time = wintypes.FILETIME()
+                if kernel32.GetProcessTimes(
+                    handle,
+                    ctypes.byref(c_time),
+                    ctypes.byref(e_time),
+                    ctypes.byref(k_time),
+                    ctypes.byref(u_time),
+                ):
+                    actual_100ns = (int(c_time.dwHighDateTime) << 32) | int(c_time.dwLowDateTime)
+                    if actual_100ns != int(expected_creation_time_100ns):
+                        return False
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _has_active_leases(lease_file: Path, *, now: Optional[float] = None) -> bool:
+    """Inspect a Forge bridge_leases.json file and return True if any lease or fresh spawn is active."""
+    now_ts = time.time() if now is None else float(now)
+    if not lease_file.exists():
+        # Give freshly started bridges a 60s startup window before expecting the lease file.
+        return (now_ts - state.started_at) < 60.0
+    try:
+        raw = json.loads(lease_file.read_text(encoding="utf-8"))
+    except Exception:
+        # Fail-safe: do not kill the bridge on transient read/parse error.
+        return True
+    if not isinstance(raw, dict):
+        return True
+    spawning = raw.get("spawning")
+    if isinstance(spawning, dict):
+        sp_pid = spawning.get("pid")
+        sp_started = float(spawning.get("started_at") or 0.0)
+        if (now_ts - sp_started) < 35.0 and sp_pid and _is_lease_pid_alive(
+            int(sp_pid),
+            spawning.get("creation_time_100ns"),
+        ):
+            return True
+    leases = raw.get("leases")
+    if not isinstance(leases, dict):
+        return False
+    for entry in leases.values():
+        if not isinstance(entry, dict):
+            continue
+        pid = entry.get("pid")
+        if pid and _is_lease_pid_alive(int(pid), entry.get("creation_time_100ns")):
+            return True
+    return False
+
+
+def _trigger_graceful_shutdown() -> None:
+    """Signal the running uvicorn server (or custom test hook) to exit cleanly."""
+    state.shutdown_requested = True
+    if callable(state.shutdown_callback):
+        state.shutdown_callback()
+        return
+    if state.uvicorn_server is not None:
+        state.uvicorn_server.should_exit = True
+        return
+    import threading
+
+    def _exit_soon() -> None:
+        os._exit(0)
+
+    threading.Timer(0.25, _exit_soon).start()
+
+
 @app.on_event("startup")
 async def _start_periodic_usage_sync() -> None:
     async def _loop() -> None:
@@ -454,6 +563,36 @@ async def _start_periodic_usage_sync() -> None:
                 logger.debug("Periodic auto usage sync skipped: %s", exc)
 
     asyncio.create_task(_loop())
+
+    lease_file_env = str(os.environ.get("GEMINI_BRIDGE_LEASE_FILE") or "").strip()
+    if lease_file_env:
+        lease_path = Path(lease_file_env)
+        poll_s = max(1.0, float(os.environ.get("GEMINI_BRIDGE_LEASE_POLL_S") or 20.0))
+        grace_s = max(1.0, float(os.environ.get("GEMINI_BRIDGE_LEASE_GRACE_S") or 30.0))
+
+        async def _lease_watchdog() -> None:
+            zero_since: Optional[float] = None
+            while not state.shutdown_requested:
+                await asyncio.sleep(poll_s)
+                if state.turn_lock.locked():
+                    zero_since = None
+                    continue
+                if _has_active_leases(lease_path):
+                    zero_since = None
+                    continue
+                now_mono = time.monotonic()
+                if zero_since is None:
+                    zero_since = now_mono
+                elif (now_mono - zero_since) >= grace_s:
+                    logger.info(
+                        "Lease watchdog detected zero live leases in %s for %.1fs; shutting down.",
+                        lease_path,
+                        now_mono - zero_since,
+                    )
+                    _trigger_graceful_shutdown()
+                    return
+
+        asyncio.create_task(_lease_watchdog())
 
 app.add_middleware(
     CORSMiddleware,
@@ -728,6 +867,15 @@ async def execute_web_turn(
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                 source_chips_count = int(ev.get("sourceChipsCount") or 0)
                 conv_url = str(ev.get("url") or ext.url or "")
+                saved_images_meta = [
+                    {
+                        "path": str(r.get("path") or ""),
+                        "filename": str(r.get("filename") or ""),
+                        "mime_type": str(r.get("mime_type") or "image/png"),
+                        "file_url": str(r.get("file_url") or ""),
+                    }
+                    for r in saved_media_recs
+                ]
                 yield {
                     "kind": "done",
                     "final_text": final_text,
@@ -736,6 +884,7 @@ async def execute_web_turn(
                     "out_tokens": out_tokens,
                     "source_chips_count": source_chips_count,
                     "conversation_url": conv_url,
+                    "saved_images": saved_images_meta,
                 }
                 return
     finally:
@@ -828,8 +977,15 @@ _GUARDED_MCP_KEYS = frozenset(
         "x_expected_profile",
         "x_request_id",
         "x_preferred_mode",
+        "x_inline_images",
     }
 )
+
+_ALLOWED_INLINE_IMAGE_MIMES = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+_MAX_INLINE_IMAGES = 4
+_MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def _parse_guarded_mcp_options(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -879,6 +1035,48 @@ def _parse_guarded_mcp_options(body: Dict[str, Any]) -> Optional[Dict[str, Any]]
             raise HTTPException(status_code=400, detail="Field 'x_preferred_mode' must be 'chat', 'task', or 'keep'.")
         preferred_mode = pm.strip().lower()
 
+    inline_images: List[Dict[str, str]] = []
+    if "x_inline_images" in body and body["x_inline_images"] is not None:
+        raw_imgs = body["x_inline_images"]
+        if not isinstance(raw_imgs, list):
+            raise HTTPException(status_code=400, detail="Field 'x_inline_images' must be a list.")
+        if len(raw_imgs) > _MAX_INLINE_IMAGES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Field 'x_inline_images' accepts at most {_MAX_INLINE_IMAGES} images.",
+            )
+        for idx, item in enumerate(raw_imgs):
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=400, detail=f"x_inline_images[{idx}] must be an object.")
+            mime = str(item.get("mimeType") or item.get("mime_type") or "").strip().lower()
+            if mime not in _ALLOWED_INLINE_IMAGE_MIMES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"x_inline_images[{idx}] has unsupported mimeType '{mime}'.",
+                )
+            b64_data = item.get("dataBase64") or item.get("data_base64")
+            if not isinstance(b64_data, str) or not b64_data.strip():
+                raise HTTPException(status_code=400, detail=f"x_inline_images[{idx}] missing dataBase64.")
+            b64_clean = b64_data.strip()
+            try:
+                decoded = base64.b64decode(b64_clean, validate=True)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"x_inline_images[{idx}] invalid base64: {exc}") from exc
+            if not decoded or len(decoded) > _MAX_INLINE_IMAGE_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"x_inline_images[{idx}] exceeds {_MAX_INLINE_IMAGE_BYTES} byte limit or is empty.",
+                )
+            raw_fname = str(item.get("filename") or f"image_{idx + 1}.png").strip()
+            safe_fname = Path(raw_fname).name[:120] or f"image_{idx + 1}.png"
+            inline_images.append(
+                {
+                    "mimeType": mime,
+                    "dataBase64": b64_clean,
+                    "filename": safe_fname,
+                }
+            )
+
     return {
         "guarded": guarded_flag,
         "mcp_prefix": prefix_mode,
@@ -888,6 +1086,7 @@ def _parse_guarded_mcp_options(body: Dict[str, Any]) -> Optional[Dict[str, Any]]
         "expected_profile": expected_profile,
         "request_id": request_id,
         "preferred_mode": preferred_mode,
+        "inline_images": inline_images,
     }
 
 
@@ -1010,21 +1209,23 @@ async def stream_turn_chunks(
                 apply_prefix = _should_apply_prefix(None)
 
             prompt_to_send = parsed.text
+            inline_images = list(guarded_options.get("inline_images") or [])
+            images_to_send = list(parsed.images) + inline_images
             usage_meta = {
-                "promptTokenCount": estimate_tokens(prompt_to_send),
+                "promptTokenCount": estimate_tokens(prompt_to_send) + len(images_to_send) * 258,
                 "candidatesTokenCount": 0,
-                "totalTokenCount": estimate_tokens(prompt_to_send),
+                "totalTokenCount": estimate_tokens(prompt_to_send) + len(images_to_send) * 258,
             }
             async for ev in execute_web_turn(
                 ext,
                 prompt_to_send,
-                parsed.images,
+                images_to_send,
                 apply_prefix=apply_prefix,
                 new_chat=False,
                 model_alias=model_alias,
                 require_existing_tab=req_existing_tab,
                 guarded_mcp=bool(guarded_options.get("guarded", True)),
-                disallow_attachments=not allow_local_att,
+                disallow_attachments=(not allow_local_att) and (len(images_to_send) == 0),
                 preferred_mode_override=str(guarded_options.get("preferred_mode") or "") or None,
                 request_id=req_id,
             ):
@@ -1075,6 +1276,7 @@ async def stream_turn_chunks(
                         "citations_observed": chips > 0,
                         "conversation_url": str(ev.get("conversation_url") or ""),
                         "mcp_prefix_applied": apply_prefix,
+                        "saved_images": list(ev.get("saved_images") or []),
                     }
                     yield chunk_done
                     return
@@ -1991,13 +2193,33 @@ async def api_health() -> JSONResponse:
     return JSONResponse(
         {
             "ok": True,
+            "pid": os.getpid(),
             "version": BRIDGE_VERSION,
             "min_extension_version": MIN_EXTENSION_VERSION,
             "extension_connected": state.get_active_extension() is not None,
             "active_profile": state.active_profile_id(),
             "uptime_s": int(time.time() - state.started_at),
+            "busy": state.turn_lock.locked(),
         }
     )
+
+
+@app.post("/api/shutdown")
+async def api_shutdown(request: Request) -> JSONResponse:
+    verify_api_auth(request)
+    force = False
+    try:
+        raw_body = await request.body()
+        if raw_body and raw_body.strip():
+            parsed = json.loads(raw_body.decode("utf-8"))
+            if isinstance(parsed, dict):
+                force = bool(parsed.get("force", False))
+    except Exception:
+        pass
+    if state.turn_lock.locked() and not force:
+        raise HTTPException(status_code=409, detail="Bridge is busy generating a turn.")
+    _trigger_graceful_shutdown()
+    return JSONResponse({"ok": True, "pid": os.getpid(), "shutting_down": True})
 
 
 @app.get("/api/update/check")
@@ -2557,6 +2779,8 @@ Write-Output ("COUNT=" + $wins.Count + ";HIDDEN=" + $hiddenNow)
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -2773,4 +2997,7 @@ if __name__ == "__main__":
     pid_path = LOGS_DIR / "bridge.pid"
     pid_path.write_text(str(os.getpid()), encoding="utf-8")
     # Disable Uvicorn access_log so WebSocket URLs containing ?token=... are never logged.
-    uvicorn.run(app, host=host, port=port, log_level="warning", access_log=False)
+    uvi_config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False)
+    uvi_server = uvicorn.Server(uvi_config)
+    state.uvicorn_server = uvi_server
+    uvi_server.run()
