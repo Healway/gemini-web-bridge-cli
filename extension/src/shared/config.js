@@ -135,7 +135,7 @@
       containerSelectors: [
         'remy-confirmation-card-v2',
         'gem-banner.remy-confirmation-card-v2',
-        'div:has(button[data-testid="confirmation-primary-button-0"]):has(button[data-testid^="confirmation-secondary-button-"])'
+        'div:has(> button[data-testid="confirmation-primary-button-0"])'
       ],
       strategies: [
         {
@@ -297,10 +297,14 @@
       const containerSelectors = Array.isArray(r.containerSelectors) ? r.containerSelectors.map(String).filter(Boolean) : [];
       const ruleId = typeof r.id === 'string' && r.id ? r.id : uid('rule_' + idx);
       if (ruleId === 'gemini') {
-        const oldDirect = 'div:has(> button[data-testid="confirmation-primary-button-0"]):has(> button[data-testid^="confirmation-secondary-button-"])';
-        const reactSel = 'div:has(button[data-testid="confirmation-primary-button-0"]):has(button[data-testid^="confirmation-secondary-button-"])';
-        const oldIdx = containerSelectors.indexOf(oldDirect);
-        if (oldIdx !== -1) containerSelectors.splice(oldIdx, 1);
+        const reactSel = 'div:has(> button[data-testid="confirmation-primary-button-0"])';
+        for (const stale of [
+          'div:has(> button[data-testid="confirmation-primary-button-0"]):has(> button[data-testid^="confirmation-secondary-button-"])',
+          'div:has(button[data-testid="confirmation-primary-button-0"]):has(button[data-testid^="confirmation-secondary-button-"])'
+        ]) {
+          const idx = containerSelectors.indexOf(stale);
+          if (idx !== -1) containerSelectors.splice(idx, 1);
+        }
         if (containerSelectors.indexOf(reactSel) === -1) {
           containerSelectors.push(reactSel);
         }
