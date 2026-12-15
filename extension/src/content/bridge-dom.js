@@ -942,9 +942,19 @@
       return { chipTriggered: true, mode: 'chip' };
     }
 
-    // Fallback: replace @Local cleanly with plain "@Local Shell Mcp "
-    clearEditor(editor);
-    insertTextAtCursor(editor, fallbackPlain);
+    // Fallback: if editor already contains "@LSM" (e.g. React/Lexical where clearEditor may be async),
+    // avoid duplicating the prefix; just append a trailing space if needed.
+    const existingAfterQuery = normText(editor.innerText || '');
+    if (existingAfterQuery.toLowerCase() === queryStr.toLowerCase() && fallbackPlain.trim().toLowerCase() === queryStr.toLowerCase()) {
+      insertTextAtCursor(editor, ' ');
+    } else {
+      clearEditor(editor);
+      if (normText(editor.innerText || '').toLowerCase() !== fallbackPlain.trim().toLowerCase()) {
+        insertTextAtCursor(editor, fallbackPlain);
+      } else {
+        insertTextAtCursor(editor, ' ');
+      }
+    }
     sendBridgeEvent({
       type: 'TURN_STAGE',
       turnId: turnId,
