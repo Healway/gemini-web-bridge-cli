@@ -1825,6 +1825,7 @@
       const seenToolCards = new WeakSet();
       const expandedThoughtBtns = new WeakSet();
       const clickedConfirmBtns = new WeakSet();
+      let lastConfirmClickAt = 0;
       let toolCardCount = 0;
 
       const emitStage = function (stage, detail) {
@@ -1902,6 +1903,8 @@
               const label = normText(pb.innerText || pb.textContent || pb.getAttribute('aria-label') || '');
               if (/^(always allow|始终允许|总是允许|永久允许)$/i.test(label)) {
                 clickedConfirmBtns.add(pb);
+                lastConfirmClickAt = Date.now();
+                lastChangeAt = Date.now();
                 dispatchRealClick(pb);
               }
             }
@@ -2014,11 +2017,14 @@
           // settled for settleMs, the turn is complete (do not let static/idle progressbar DOM nodes hang forever).
           const idleMs = Date.now() - lastChangeAt;
           const elapsed = Date.now() - startedAt;
-          const hasResponseContent = !!(lastText || (targetResp && targetResp.querySelector('img')));
+          const sinceConfirmMs = lastConfirmClickAt ? (Date.now() - lastConfirmClickAt) : 999999;
+          const isConfirmPromptOnly = !!(lastText && lastText.length < 360 && /let gemini use\s+\*\*/i.test(lastText));
+          const hasResponseContent = !!((lastText && !isConfirmPromptOnly) || (targetResp && targetResp.querySelector('img')));
 
           if (
             !stopVisible &&
             activeCards.length === 0 &&
+            sinceConfirmMs >= 6000 &&
             (seenActivity || elapsed > 4000) &&
             hasResponseContent &&
             idleMs >= settleMs
