@@ -223,7 +223,13 @@ def _extract_system_instruction(body: Dict[str, Any], max_chars: int = 12000) ->
     return joined
 
 
-def _format_prior_history(contents: List[Any], latest_idx: int, max_chars: int = 20000) -> Tuple[str, int]:
+def _format_prior_history(
+    contents: List[Any],
+    latest_idx: int,
+    max_chars: int = 20000,
+    *,
+    unwrap_agy_envelope: bool = True,
+) -> Tuple[str, int]:
     """Format prior conversation turns (before latest_idx) for stateless API clients like T3 Code."""
     if latest_idx <= 0:
         return "", 0
@@ -237,8 +243,9 @@ def _format_prior_history(contents: List[Any], latest_idx: int, max_chars: int =
         joined = "\n".join(t.strip() for t in parts_txt if t and t.strip()).strip()
         if not joined:
             continue
-        # Clean agy envelopes if present
-        joined = unwrap_agy_user_text(joined)
+        # Clean agy envelopes if present (skipped for guarded MCP prompts)
+        if unwrap_agy_envelope:
+            joined = unwrap_agy_user_text(joined)
         if not joined:
             continue
         label = "Assistant" if role in {"model", "assistant"} else "User"
@@ -264,6 +271,7 @@ def extract_latest_user_turn(
     body: Dict[str, Any],
     *,
     allow_local_attachments: bool = True,
+    unwrap_agy_envelope: bool = True,
 ) -> ParsedUserTurn:
     """Drop tools/toolConfig, extract latest user turn, and preserve concise system/history context."""
     dropped_bytes = 0
@@ -328,8 +336,8 @@ def extract_latest_user_turn(
                     )
 
     raw_joined = "\n".join(t for t in text_parts if t).strip()
-    has_user_req_tag = bool(_USER_REQUEST_RE.search(raw_joined))
-    combined_text = unwrap_agy_user_text(raw_joined)
+    has_user_req_tag = bool(_USER_REQUEST_RE.search(raw_joined)) if unwrap_agy_envelope else False
+    combined_text = unwrap_agy_user_text(raw_joined) if unwrap_agy_envelope else raw_joined
     if allow_local_attachments:
         cleaned_text, file_images, img_errors = parse_img_directives(combined_text)
         images.extend(file_images)
@@ -354,7 +362,7 @@ def extract_latest_user_turn(
 
     system_text = "" if has_user_req_tag else _extract_system_instruction(body)
     history_text, history_turns = (
-        _format_prior_history(contents, latest_idx)
+        _format_prior_history(contents, latest_idx, unwrap_agy_envelope=unwrap_agy_envelope)
         if isinstance(contents, list) and latest_idx > 0
         else ("", 0)
     )

@@ -1040,14 +1040,20 @@
       }
     }
 
-    // Wait up to 20s for previews to settle and upload spinners to finish
+    // Wait up to 20s for all attachment previews to appear and upload spinners to finish
+    const targetCount = beforeCount + images.length;
     const uploadDeadline = Date.now() + 20000;
     await sleep(400);
+    let uploadedOk = false;
     while (Date.now() < uploadDeadline) {
-      if (!hasUploadSpinner() && (countAttachmentPreviews() > beforeCount || !appeared)) {
+      if (!hasUploadSpinner() && countAttachmentPreviews() >= targetCount) {
+        uploadedOk = true;
         break;
       }
       await sleep(250);
+    }
+    if (!uploadedOk) {
+      return false;
     }
     await sleep(300);
     return true;
@@ -1710,8 +1716,15 @@
 
       // 1) Attach outbound images (if any)
       if (images.length) {
-        await attachImages(editor, images, turnId);
+        const attachedOk = await attachImages(editor, images, turnId);
         if (turnState.cancelled) return;
+        if (!attachedOk) {
+          turnState.emitError(
+            'attachment_failed',
+            'Failed to confirm image attachment upload in Gemini Web composer before timeout.'
+          );
+          return;
+        }
       }
 
       // 2) Clear editor & inject @chip MCP prefix if active

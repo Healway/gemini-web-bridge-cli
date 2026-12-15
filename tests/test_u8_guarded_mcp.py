@@ -232,3 +232,21 @@ def test_guarded_mcp_new_chat_no_tab_returns_structured_error(monkeypatch: pytes
     r2 = client.post("/api/session/new", headers=_auth_headers(), json={"require_existing_tab": True})
     assert r2.status_code == 503
     assert r2.json()["error_code"] == "no_tab"
+
+
+def test_guarded_mcp_preserves_user_request_tags_without_unwrapping() -> None:
+    from bridge.gemini_sse import extract_latest_user_turn
+
+    raw_doc = (
+        "Header context before tag.\n"
+        "<USER_REQUEST>example</USER_REQUEST>\n"
+        "Footer context after tag."
+    )
+    body = {"contents": [{"role": "user", "parts": [{"text": raw_doc}]}]}
+
+    unwrapped = extract_latest_user_turn(body, unwrap_agy_envelope=True)
+    assert unwrapped.text == "example"
+
+    preserved = extract_latest_user_turn(body, unwrap_agy_envelope=False)
+    assert preserved.text == raw_doc
+

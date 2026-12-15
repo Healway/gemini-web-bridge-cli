@@ -1112,7 +1112,11 @@ async def stream_turn_chunks(
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Core turn processor yielding Gemini GenerateContentResponse chunks."""
     allow_local_att = True if guarded_options is None else bool(guarded_options.get("allow_local_attachments", False))
-    parsed = extract_latest_user_turn(body, allow_local_attachments=allow_local_att)
+    parsed = extract_latest_user_turn(
+        body,
+        allow_local_attachments=allow_local_att,
+        unwrap_agy_envelope=(guarded_options is None),
+    )
     if guarded_options is not None:
         req_id = str(guarded_options.get("request_id") or "")
         if not allow_local_att and parsed.images:
