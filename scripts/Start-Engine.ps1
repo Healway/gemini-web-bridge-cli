@@ -166,6 +166,22 @@ if ($alreadyRunning) {
     exit 0
 }
 
+# Clear Chromium/Edge crash flags in isolated profile so 'Restore pages' bubble never appears
+$prefsPath = Join-Path $profileDir "Default\Preferences"
+if (Test-Path -LiteralPath $prefsPath -PathType Leaf) {
+    try {
+        $prefsJson = Get-Content -LiteralPath $prefsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($prefsJson -and $prefsJson.profile) {
+            if ($prefsJson.profile.exit_type -ne "Normal" -or $prefsJson.profile.exited_cleanly -ne $true) {
+                $prefsJson.profile | Add-Member -NotePropertyName exit_type -NotePropertyValue "Normal" -Force
+                $prefsJson.profile | Add-Member -NotePropertyName exited_cleanly -NotePropertyValue $true -Force
+                $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+                [System.IO.File]::WriteAllText($prefsPath, ($prefsJson | ConvertTo-Json -Depth 100 -Compress), $utf8NoBom)
+            }
+        }
+    } catch {}
+}
+
 Write-Info "[Engine] Launching browser with profile '$Profile' ($profileDir)..." "Cyan"
 $browserArgs = @(
     "--user-data-dir=$profileDir",
@@ -173,6 +189,8 @@ $browserArgs = @(
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-fre",
+    "--hide-crash-restore-bubble",
+    "--disable-session-crashed-bubble",
     "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",
