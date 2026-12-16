@@ -17,18 +17,29 @@ from pathlib import Path
 from typing import List, Optional
 
 _USER_DATA_DIR_RE = re.compile(r"--user-data-dir=(.+?)(?=\s+--|\s+https?://|$)")
+_FIREFOX_PROFILE_RE = re.compile(r"(?:^|\s)--profile(?:\s+|=)(.+?)(?=\s+--|\s+https?://|$)")
 _BROWSER_NAMES = (
     "microsoft edge",
+    "microsoft-edge",
     "google chrome",
     "chromium",
+    "brave-browser",
+    "brave",
+    "firefox",
     "msedge",
     "chrome",
 )
 
 
+def _command_head(command: str) -> str:
+    return re.split(r"\s+--|\s+https?://", command.strip(), maxsplit=1)[0].lower()
+
+
 def extract_user_data_dir(command: str) -> Optional[str]:
-    """Extract the --user-data-dir value from a ps command line (supports spaces in path)."""
+    """Extract --user-data-dir (or Firefox --profile) value from a ps command line."""
     m = _USER_DATA_DIR_RE.search(command)
+    if not m and "firefox" in _command_head(command):
+        m = _FIREFOX_PROFILE_RE.search(command)
     if not m:
         return None
     val = m.group(1).strip()
@@ -38,9 +49,9 @@ def extract_user_data_dir(command: str) -> Optional[str]:
 
 
 def is_browser_command(command: str) -> bool:
-    """Return True if the executable portion of a ps command line is Edge/Chrome/Chromium."""
+    """Return True if the executable portion of a ps command line is a supported browser."""
     # Executable path ends before the first ' --' flag (or ' http')
-    head = re.split(r"\s+--|\s+https?://", command.strip(), maxsplit=1)[0].lower()
+    head = _command_head(command)
     if not head:
         return False
     # Exclude non-browser wrappers (e.g. grep, python, bash) that might mention browser flags in args
@@ -71,7 +82,7 @@ def find_browser_pids_from_ps(
             continue
         pid_val = int(parts[0])
         cmd = parts[1]
-        if "--type=" in cmd:
+        if "--type=" in cmd or re.search(r"(?:^|\s)-contentproc(?:\s|$)", cmd):
             continue
         if not is_browser_command(cmd):
             continue

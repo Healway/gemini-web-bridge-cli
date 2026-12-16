@@ -33,3 +33,7 @@ goals/
 
 # Local Bilibili promo video production workspace
 promo-video/
+
+# Built Firefox extension output
+extension-firefox/
+extension-firefox.zip

@@ -1360,6 +1360,21 @@ def shutdown_all_processes() -> None:
             pass
         return
 
+    if sys.platform.startswith("linux"):
+        stop_script = PROJECT_ROOT / "scripts" / "linux" / "stop-all.sh"
+        if not stop_script.exists():
+            return
+        try:
+            subprocess.run(
+                ["bash", str(stop_script)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=6,
+            )
+        except Exception:
+            pass
+        return
+
     stop_script = PROJECT_ROOT / "scripts" / "Stop-All.ps1"
     if not stop_script.exists():
         return
@@ -1439,6 +1454,28 @@ def launch_companion_ui(console: Console, base_url: Optional[str] = None) -> Non
             console.print(f"[#22c55e]已唤起伴生小窗 ({resolved_url})[/]")
         except Exception as exc:
             console.print(f"[bold #ef4444]唤起伴生小窗失败:[/] {exc}")
+        return
+
+    if sys.platform.startswith("linux"):
+        script = PROJECT_ROOT / "scripts" / "linux" / "open-companion.sh"
+        try:
+            if script.exists():
+                subprocess.Popen(
+                    ["bash", str(script)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            else:
+                subprocess.Popen(
+                    ["xdg-open", resolved_url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            console.print(f"[#22c55e]已唤起伴生小窗 ({resolved_url})[/]")
+        except Exception as exc:
+            console.print(f"[bold #ef4444]唤起伴生小窗失败:[/] {exc}\n[#94a3b8]手动打开 {resolved_url}[/]")
         return
 
     if os.name != "nt":
