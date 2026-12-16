@@ -62,9 +62,9 @@ if [[ "$OS_NAME" == "Linux" ]]; then
   chmod +x "$ROOT/install.sh" "$ROOT"/scripts/linux/*.sh 2>/dev/null || true
 
   if [[ "$CREATE_DESKTOP_SHORTCUT" -eq 1 ]]; then
-    DESKTOP_DIR="$HOME/Desktop"
-    mkdir -p "$DESKTOP_DIR"
-    SHORTCUT_PATH="$DESKTOP_DIR/Gemini-Web-CLI.desktop"
+    APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$APPS_DIR"
+    SHORTCUT_PATH="$APPS_DIR/Gemini-Web-CLI.desktop"
     cat >"$SHORTCUT_PATH" <<EOF
 [Desktop Entry]
 Version=1.0
@@ -76,7 +76,10 @@ Terminal=true
 Categories=Development;Utility;
 EOF
     chmod +x "$SHORTCUT_PATH"
-    echo "[Install] Created Desktop shortcut: $SHORTCUT_PATH"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    fi
+    echo "[Install] Created application launcher: $SHORTCUT_PATH"
   fi
 
   echo ""
