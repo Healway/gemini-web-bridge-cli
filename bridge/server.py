@@ -553,6 +553,8 @@ async def _start_periodic_usage_sync() -> None:
         while True:
             interval = int((state.config.get("usage") or {}).get("auto_sync_interval_s") or 300)
             await asyncio.sleep(max(60, interval))
+            if not bool((state.config.get("usage") or {}).get("auto_sync_enabled", False)):
+                continue
             ext = state.get_active_extension()
             if not ext or state.turn_lock.locked():
                 continue
@@ -2025,6 +2027,8 @@ async def extension_websocket(ws: WebSocket) -> None:
                 await asyncio.sleep(1.2)
 
         await asyncio.sleep(2.5)
+        if not bool((state.config.get("usage") or {}).get("auto_sync_enabled", False)):
+            return
         if c.client_id not in state.extensions:
             return
         pid = c.profile_id or state.active_profile_id()
