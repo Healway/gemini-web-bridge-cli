@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Always Allow · 设置</title>
+  <title data-i18n="options.title">Always Allow · Settings</title>
   <link rel="stylesheet" href="options.css" />
 </head>
 <body>
@@ -18,11 +18,11 @@
         </span>
         <div class="brand-meta">
           <h1>Always Allow</h1>
-          <span class="scope-tag">自动确认引擎 · v1.3.0</span>
+          <span class="scope-tag" data-i18n="options.scopeTag">Auto-Confirm Engine · v1.3.0</span>
         </div>
       </div>
 
-      <nav class="nav" id="sideNav" aria-label="设置导航">
+      <nav class="nav" id="sideNav" aria-label="Settings navigation">
         <button class="nav-item active" data-pane="rules" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1"/>
@@ -30,35 +30,35 @@
             <rect x="14" y="14" width="7" height="7" rx="1"/>
             <rect x="3" y="14" width="7" height="7" rx="1"/>
           </svg>
-          <span>规则与策略</span>
+          <span data-i18n="options.navRules">Rules &amp; Strategies</span>
         </button>
         <button class="nav-item" data-pane="safety" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           </svg>
-          <span>安全与防误触</span>
+          <span data-i18n="options.navSafety">Safety &amp; Guards</span>
         </button>
         <button class="nav-item" data-pane="timing" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"/>
             <polyline points="12 7 12 12 15 15"/>
           </svg>
-          <span>时序与限流</span>
+          <span data-i18n="options.navTiming">Timing &amp; Rate Limit</span>
         </button>
         <button class="nav-item" data-pane="diagnostics" type="button">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="4 17 10 11 4 5"/>
             <line x1="12" y1="19" x2="20" y2="19"/>
           </svg>
-          <span>诊断与备份</span>
+          <span data-i18n="options.navDiagnostics">Diagnostics &amp; Backup</span>
         </button>
       </nav>
 
       <div class="sidebar-foot">
-        <div class="sidebar-section-label">快捷状态</div>
+        <div class="sidebar-section-label" data-i18n="options.quickStatus">Quick Status</div>
         <div id="globalBox" class="quick-switches"></div>
         <div class="shortcut-note">
-          <span>快捷键切换</span>
+          <span data-i18n="options.shortcutToggle">Shortcut toggle</span>
           <kbd>Alt+Shift+A</kbd>
         </div>
       </div>
@@ -67,16 +67,16 @@
     <div class="workspace">
       <header class="topbar">
         <div class="target-picker">
-          <label class="target-label" for="targetTab">目标页面</label>
-          <select id="targetTab" aria-label="目标已授权标签页"></select>
-          <button id="refreshTabs" class="icon-tool" type="button" title="刷新已授权标签页列表">
+          <label class="target-label" for="targetTab" data-i18n="options.targetPage">Target Page</label>
+          <select id="targetTab" aria-label="Target authorized tab"></select>
+          <button id="refreshTabs" class="icon-tool" type="button" data-i18n-title="options.refreshTabsTitle" title="Refresh authorized tabs">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="23 4 23 10 17 10"/>
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
             </svg>
           </button>
           <button id="openTargetTop" class="btn subtle sm" type="button">
-            <span>打开 Gemini</span>
+            <span data-i18n="options.openGemini">Open Gemini</span>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
               <polyline points="15 3 21 3 21 9"/>
@@ -86,9 +86,13 @@
         </div>
 
         <div class="topbar-actions">
-          <span id="dirty" class="sync-pill">已同步</span>
-          <button id="reset" class="btn subtle sm" type="button">恢复默认</button>
-          <button id="save" class="btn primary sm" type="button">保存更改</button>
+          <select id="langSelect" class="lang-select" aria-label="Language" data-i18n-title="popup.langLabel" title="Language">
+            <option value="en">EN</option>
+            <option value="zh">中文</option>
+          </select>
+          <span id="dirty" class="sync-pill" data-i18n="options.dirtySynced">Synced</span>
+          <button id="reset" class="btn subtle sm" type="button" data-i18n="options.resetDefaults">Reset Defaults</button>
+          <button id="save" class="btn primary sm" type="button" data-i18n="options.saveChanges">Save Changes</button>
         </div>
       </header>
 
@@ -96,10 +100,10 @@
         <section class="pane active" id="pane-rules">
           <div class="pane-head">
             <div>
-              <h2>规则与定位策略</h2>
-              <p>内置 Gemini 规则，支持按需添加其他站点并单独授权；未授权页面不会被注入或干扰。</p>
+              <h2 data-i18n="options.rulesHeading">Rules &amp; Locator Strategies</h2>
+              <p data-i18n="options.rulesDesc">Built-in Gemini rules; add other sites and grant permissions as needed. Unauthorized pages are never injected or touched.</p>
             </div>
-            <button id="addRule" class="btn subtle sm" type="button">+ 新增规则</button>
+            <button id="addRule" class="btn subtle sm" type="button" data-i18n="options.addRule">+ Add Rule</button>
           </div>
           <div id="rulesBox"></div>
         </section>
@@ -107,8 +111,8 @@
         <section class="pane" id="pane-safety">
           <div class="pane-head">
             <div>
-              <h2>安全与防误触</h2>
-              <p>在真实点击前依次校验容器归属、按钮数量、禁用词与用户悬停状态。</p>
+              <h2 data-i18n="options.safetyHeading">Safety &amp; Anti-Misclick</h2>
+              <p data-i18n="options.safetyDesc">Before clicking, verify container scope, button count, deny keywords, and user hover state in order.</p>
             </div>
           </div>
           <div id="safetyBox" class="panel-stack"></div>
@@ -117,8 +121,8 @@
         <section class="pane" id="pane-timing">
           <div class="pane-head">
             <div>
-              <h2>时序与限流</h2>
-              <p>控制流式输出期间的扫描防抖、后台心跳、点击后校验重试及全局频率上限。</p>
+              <h2 data-i18n="options.timingHeading">Timing &amp; Rate Limit</h2>
+              <p data-i18n="options.timingDesc">Control scan debouncing during streaming, background heartbeat, post-click retry, and global rate limits.</p>
             </div>
           </div>
           <div id="timingBox" class="panel-stack"></div>
@@ -127,26 +131,26 @@
         <section class="pane" id="pane-diagnostics">
           <div class="pane-head">
             <div>
-              <h2>诊断与配置备份</h2>
-              <p>对顶部选中的已授权标签页执行只读 DOM 检测，不触发任何真实点击。</p>
+              <h2 data-i18n="options.diagHeading">Diagnostics &amp; Config Backup</h2>
+              <p data-i18n="options.diagDesc">Run read-only DOM inspection on the selected authorized tab at the top without triggering real clicks.</p>
             </div>
           </div>
 
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h3>页面命中测试</h3>
-                <p id="testTip">自动匹配启用规则并报告命中的按钮、容器数量以及被拦截的候选项。</p>
+                <h3 data-i18n="options.hitTestHeading">Page Hit Test</h3>
+                <p id="testTip" data-i18n="options.hitTestDesc">Automatically match enabled rules and report matched buttons, container counts, and rejected candidates.</p>
               </div>
               <div class="btnrow">
-                <button id="testBtn" class="btn primary sm" type="button">运行诊断测试</button>
-                <button id="openTarget" class="btn subtle sm" type="button">打开 Gemini</button>
+                <button id="testBtn" class="btn primary sm" type="button" data-i18n="options.runDiagTest">Run Diagnostics</button>
+                <button id="openTarget" class="btn subtle sm" type="button" data-i18n="options.openGemini">Open Gemini</button>
               </div>
             </div>
             <div class="console-wrap" id="consoleWrap" hidden>
               <div class="console-bar">
-                <span>诊断输出</span>
-                <button id="copyLog" class="btn-link" type="button">复制 JSON</button>
+                <span data-i18n="options.diagOutput">Diagnostic Output</span>
+                <button id="copyLog" class="btn-link" type="button" data-i18n="options.copyJson">Copy JSON</button>
               </div>
               <pre id="log" class="log"></pre>
             </div>
@@ -155,13 +159,13 @@
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h3>导入与导出</h3>
-                <p>将当前草稿保存为 JSON 文件，或从备份文件恢复配置（导入后需点击「保存更改」生效）。</p>
+                <h3 data-i18n="options.importExportHeading">Import &amp; Export</h3>
+                <p data-i18n="options.importExportDesc">Save current draft as a JSON file, or restore from backup (click "Save Changes" after import to apply).</p>
               </div>
               <div class="btnrow">
-                <button id="exportBtn" class="btn subtle sm" type="button">导出 JSON</button>
+                <button id="exportBtn" class="btn subtle sm" type="button" data-i18n="options.exportJson">Export JSON</button>
                 <label class="btn subtle sm file">
-                  导入 JSON
+                  <span data-i18n="options.importJson">Import JSON</span>
                   <input type="file" id="importFile" accept="application/json,.json" hidden />
                 </label>
               </div>
@@ -175,6 +179,7 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="../shared/config.js"></script>
+  <script src="../shared/i18n.js"></script>
   <script src="../content/core.js"></script>
   <script src="options.js"></script>
 </body>

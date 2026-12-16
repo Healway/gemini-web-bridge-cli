@@ -107,7 +107,7 @@ def test_unknown_home_user_in_attachment_paths(
     file_prompt = f"Read @file:{unknown_home}/source.py"
     result = expand_prompt_mentions(file_prompt, tmp_path)
     assert result.prompt == file_prompt
-    assert result.warnings == [f"@file 未找到文件: {unknown_home}/source.py"]
+    assert result.warnings == [f"@file not found: {unknown_home}/source.py"]
 
     cleaned, images, errors = parse_img_directives(f"Read @img:{unknown_home}/image.png")
     assert cleaned == "Read"

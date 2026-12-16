@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from bridge.i18n import t
+
 try:
     import httpx
 except Exception:  # pragma: no cover - optional fallback if httpx not installed
@@ -353,43 +355,34 @@ def run_safe_update(
     if not (root / ".git").exists():
         return UpdateActionResult(
             ok=False,
-            message=(
-                f"当前目录不是 Git 仓库，无法自动拉取更新。请前往 {RELEASES_PAGE_URL} 下载最新版，"
-                "覆盖代码时保留 profiles/、config.json 与 secrets.json 即可。"
-            ),
+            message=t("feat.updater.not_git", url=RELEASES_PAGE_URL),
         )
 
     # 1. Refuse to overwrite local tracked edits
     rc, status_out, status_err = runner(["git", "status", "--porcelain", "--untracked-files=no"], root, 15)
     if rc != 0:
-        return UpdateActionResult(ok=False, message=f"检查 Git 状态失败: {status_err or status_out}")
+        return UpdateActionResult(ok=False, message=t("feat.updater.git_status_err", err=status_err or status_out))
     if status_out.strip():
         return UpdateActionResult(
             ok=False,
-            message=(
-                "检测到本地已修改的受追踪文件，为防止覆盖你的改动已中止升级。\n"
-                "请先执行 `git stash` 暂存本地改动后再运行 `/update`。"
-            ),
+            message=t("feat.updater.dirty_tree"),
         )
 
     # 2. Record current HEAD
     rc, old_head, err = runner(["git", "rev-parse", "HEAD"], root, 15)
     if rc != 0 or not old_head:
-        return UpdateActionResult(ok=False, message=f"无法读取当前 Git 版本: {err}")
+        return UpdateActionResult(ok=False, message=t("feat.updater.rev_parse_err", err=err))
 
     # 3. Fetch & fast-forward pull
     rc, fetch_out, fetch_err = runner(["git", "fetch", "origin", branch], root, 45)
     if rc != 0:
-        return UpdateActionResult(ok=False, message=f"拉取远端更新失败: {fetch_err or fetch_out}")
+        return UpdateActionResult(ok=False, message=t("feat.updater.fetch_err", err=fetch_err or fetch_out))
 
     rc, pull_out, pull_err = runner(["git", "pull", "--ff-only", "origin", branch], root, 45)
     if rc != 0:
         return UpdateActionResult(
             ok=False,
-            message=(
-                f"快速前进合并 (git pull --ff-only) 失败: {pull_err or pull_out}\n"
-                "你的本地分支可能与远端分叉，请手动合并后再试。"
-            ),
+            message=t("feat.updater.pull_err", err=pull_err or pull_out),
         )
 
     rc, new_head, _ = runner(["git", "rev-parse", "HEAD"], root, 15)
@@ -403,7 +396,7 @@ def run_safe_update(
             updated=False,
             old_commit=old_head[:8],
             new_commit=new_head[:8],
-            message=f"当前已是最新版本 ({old_head[:8]})，无需更新。",
+            message=t("feat.updater.up_to_date", commit=old_head[:8]),
         )
 
     # 4. Inspect changed files to decide whether pip install or extension reload is needed
@@ -429,24 +422,19 @@ def run_safe_update(
                 new_commit=new_head[:8],
                 changed_files=changed_files,
                 extension_changed=ext_changed,
-                message=(
-                    f"代码已更新至 {new_head[:8]}，但依赖安装失败: {pip_err or pip_out}\n"
-                    "请手动执行 `pip install -r requirements.txt`。"
-                ),
+                message=t("feat.updater.pip_err", commit=new_head[:8], err=pip_err or pip_out),
             )
         req_updated = True
 
     lines = [
-        f"升级完成！{old_head[:8]} -> {new_head[:8]}（共更新 {len(changed_files)} 个文件）",
-        "已完整保留你的 profiles/、config.json、secrets.json、goals/ 与 handoffs/。",
+        t("feat.updater.done_header", old=old_head[:8], new=new_head[:8], count=len(changed_files)),
+        t("feat.updater.done_preserved"),
     ]
     if req_updated:
-        lines.append("已自动同步更新 Python 依赖 (requirements.txt)。")
+        lines.append(t("feat.updater.done_deps"))
     if ext_changed:
-        lines.append(
-            "注意：本次更新包含浏览器扩展 (extension/) 改动，输入 /reload 即可在 CLI 内一键热重载（或在 edge://extensions 点刷新）。"
-        )
-    lines.append("请输入 /exit 退出并重新启动 CLI 以加载新版本。")
+        lines.append(t("feat.updater.done_ext"))
+    lines.append(t("feat.updater.done_restart"))
 
     return UpdateActionResult(
         ok=True,

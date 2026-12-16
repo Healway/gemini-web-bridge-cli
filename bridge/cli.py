@@ -64,10 +64,12 @@ from bridge.features import (
     MIN_EXTENSION_VERSION,
     V11_SLASH_COMMANDS,
     expand_prompt_mentions,
+    get_v11_slash_commands,
     is_extension_outdated,
     read_cached_update_status,
     start_background_update_check,
 )
+from bridge.i18n import available_languages, get_language, set_language, t
 
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 SECRETS_PATH = PROJECT_ROOT / "secrets.json"
@@ -78,28 +80,33 @@ if os.name == "nt":
 
 CLI_VERSION = APP_VERSION
 
-SLASH_COMMANDS: list[Tuple[str, str]] = [
-    *V11_SLASH_COMMANDS,
-    ("/history", "列出或切换历史会话 (/history 查看列表，/history 2 切到第2条)"),
-    ("/browser", "显示或隐藏后台 Gemini 网页窗口"),
-    ("/ui", "唤起伴生小窗控制面板 (账号/额度/媒体/网页显隐)"),
-    ("/trace", "查看完整思考轨迹浮层 (Ctrl+T，支持←/→翻轮) · 切换显示 (F2)"),
-    ("/mode task", "切换为 Task 自主任务模式"),
-    ("/mode chat", "切换为 Chat 默认对话模式"),
-    ("/think", "查看或切换思考深度 (/think low | medium | high)"),
-    ("/model", "列出或切换网页端模型 (如 /model Auto, /model Everyday help)"),
-    ("/usage", "同步官方 Gemini Web 配额 (Usage limits) 与本地账本"),
-    ("/new", "在网页端新建空白对话并清零上下文计数"),
-    ("/handoff", "总结压缩当前会话 -> 存盘 handoffs/ -> 自动开新对话续接"),
-    ("/resume", "切换到指定历史会话 (同 /history，如 /resume 1 或关键词)"),
-    ("/web", "绕过 MCP，使用原生 Google Search 并保留引用链接"),
-    ("/raw", "仅本轮跳过 @MCP 自动前缀"),
-    ("/mcp", "仅本轮强制附加 @MCP 前缀（使用 /ui 中配置的 App 名称）"),
-    ("/status", "查看桥接、模型、思考深度、配额与 Always Allow 状态"),
-    ("/clear", "清屏并重绘顶部标题"),
-    ("/help", "显示全部快捷键与命令帮助"),
-    ("/exit", "退出 CLI 并自动关闭桥接与后台浏览器进程"),
-]
+def get_slash_commands() -> list[Tuple[str, str]]:
+    return [
+        *get_v11_slash_commands(),
+        ("/history", t("cmd.history")),
+        ("/browser", t("cmd.browser")),
+        ("/ui", t("cmd.ui")),
+        ("/trace", t("cmd.trace")),
+        ("/mode task", t("cmd.mode_task")),
+        ("/mode chat", t("cmd.mode_chat")),
+        ("/think", t("cmd.think")),
+        ("/model", t("cmd.model")),
+        ("/usage", t("cmd.usage")),
+        ("/new", t("cmd.new")),
+        ("/handoff", t("cmd.handoff")),
+        ("/resume", t("cmd.resume")),
+        ("/web", t("cmd.web")),
+        ("/raw", t("cmd.raw")),
+        ("/mcp", t("cmd.mcp")),
+        ("/status", t("cmd.status")),
+        ("/lang", t("cmd.lang")),
+        ("/clear", t("cmd.clear")),
+        ("/help", t("cmd.help")),
+        ("/exit", t("cmd.exit")),
+    ]
+
+
+SLASH_COMMANDS: list[Tuple[str, str]] = get_slash_commands()
 
 
 class SlashCompleter(Completer):
@@ -111,7 +118,7 @@ class SlashCompleter(Completer):
         if not text.startswith("/"):
             return
         low = text.lower()
-        entries = list(SLASH_COMMANDS)
+        entries = list(get_slash_commands())
         if callable(self._extra_provider):
             try:
                 entries.extend(self._extra_provider())
@@ -217,7 +224,7 @@ def print_banner(console: Console, base_url: str, st: Optional[Dict[str, Any]]) 
         Text(f"Standalone Open-Source TUI  ·  profile: {profile}", style="#94a3b8"),
         Text(f"{model}{think}  ·  {mode}  ·  {base_url}", style="#cbd5e1"),
         Text(str(Path.cwd()), style="#64748b"),
-        Text("Type / menu  ·  ? 新手提示  ·  Ctrl+T 轨迹  ·  F2/Ctrl+O 隐藏  ·  Enter 发送", style="#64748b"),
+        Text(t("cli.banner.hints"), style="#64748b"),
         Text("", style=""),
     ]
 
@@ -233,40 +240,38 @@ def print_banner(console: Console, base_url: str, st: Optional[Dict[str, Any]]) 
     cached_upd = read_cached_update_status(PROJECT_ROOT, current_version=CLI_VERSION, config=cfg)
     if cached_upd and cached_upd.has_update and cached_upd.latest_version:
         console.print(
-            f"  [bold #22c55e]✦ 发现新版本 v{cached_upd.latest_version}[/] "
-            f"[#94a3b8]（当前 v{CLI_VERSION}）· 输入 [/][bold #60a5fa]/update[/][#94a3b8] 安全升级[/]"
+            t("cli.banner.update_available", latest=cached_upd.latest_version, current=CLI_VERSION)
         )
     if (st or {}).get("extension_connected") and is_extension_outdated(ext.get("version"), MIN_EXTENSION_VERSION):
         console.print(
-            f"  [bold #eab308]⚠ 浏览器扩展版本 ({ext.get('version')}) 低于要求 (v{MIN_EXTENSION_VERSION})[/]"
-            "[#94a3b8] · 输入 [/][bold #60a5fa]/reload[/][#94a3b8] 一键热重载扩展（或在 edge://extensions 点刷新）[/]"
+            t("cli.banner.ext_outdated", ext_version=ext.get("version"), min_version=MIN_EXTENSION_VERSION)
         )
     console.print()
 
 
 def print_help(console: Console) -> None:
     quick_tips = Text.assemble(
-        ("新手 4 步速览 / Beginner Quick Start\n", "bold #60a5fa"),
-        ("  1. 首次启动输入 ", "#cbd5e1"), ("/browser", "bold #7dd3fc"), (" 唤出网页 → 登录 Google 并在扩展页加载 ", "#cbd5e1"), ("extension/", "bold #7dd3fc"), ("（已内置桥接+自动允许）→ 再输 ", "#cbd5e1"), ("/browser", "bold #7dd3fc"), (" 隐藏。\n", "#cbd5e1"),
-        ("  2. 无需配置 MCP 即可直接对话、Task 自主模式、", "#cbd5e1"), ("/web", "bold #7dd3fc"), (" 联网、", "#cbd5e1"), ("@img:", "bold #7dd3fc"), (" 传图（支持 macOS 拖拽路径）、", "#cbd5e1"), ("/history", "bold #7dd3fc"), (" 切历史。\n", "#cbd5e1"),
-        ("  3. (可选) 让 Gemini 操作本机文件/终端：输入 ", "#cbd5e1"), ("/ui", "bold #7dd3fc"), (" 绑定任意网页端 MCP（推荐单机 ", "#cbd5e1"), ("local-shell-mcp", "bold #c084fc"), ("，不锁定单一工具）。\n", "#cbd5e1"),
-        ("  4. 常用快捷键：", "#cbd5e1"),
-        ("Ctrl+T", "bold #facc15"), (" 查看思考轨迹（←/→ 翻轮） · ", "#94a3b8"),
-        ("F2 / Ctrl+O", "bold #facc15"), (" 隐藏/切换轨迹 · ", "#94a3b8"),
-        ("Ctrl+C", "bold #facc15"), (" 强行打断 · ", "#94a3b8"),
-        ("Shift+Enter / Ctrl+J / Alt+Enter", "bold #facc15"), (" 换行", "#94a3b8"),
+        (t("cli.help.quick_start_header"), "bold #60a5fa"),
+        (t("cli.help.step1_prefix"), "#cbd5e1"), ("/browser", "bold #7dd3fc"), (t("cli.help.step1_mid"), "#cbd5e1"), ("extension/", "bold #7dd3fc"), (t("cli.help.step1_mid2"), "#cbd5e1"), ("/browser", "bold #7dd3fc"), (t("cli.help.step1_end"), "#cbd5e1"),
+        (t("cli.help.step2_prefix"), "#cbd5e1"), ("/web", "bold #7dd3fc"), (t("cli.help.step2_mid1"), "#cbd5e1"), ("@img:", "bold #7dd3fc"), (t("cli.help.step2_mid2"), "#cbd5e1"), ("/history", "bold #7dd3fc"), (t("cli.help.step2_end"), "#cbd5e1"),
+        (t("cli.help.step3_prefix"), "#cbd5e1"), ("/ui", "bold #7dd3fc"), (t("cli.help.step3_mid"), "#cbd5e1"), ("local-shell-mcp", "bold #c084fc"), (t("cli.help.step3_end"), "#cbd5e1"),
+        (t("cli.help.step4_prefix"), "#cbd5e1"),
+        ("Ctrl+T", "bold #facc15"), (t("cli.help.sc_trace"), "#94a3b8"),
+        ("F2 / Ctrl+O", "bold #facc15"), (t("cli.help.sc_hide"), "#94a3b8"),
+        ("Ctrl+C", "bold #facc15"), (t("cli.help.sc_abort"), "#94a3b8"),
+        ("Shift+Enter / Ctrl+J / Alt+Enter", "bold #facc15"), (t("cli.help.sc_newline"), "#94a3b8"),
     )
-    console.print(Panel(quick_tips, title="[bold #60a5fa]? 使用指南 / Quick Guide[/]", border_style="#334155", padding=(0, 1)))
+    console.print(Panel(quick_tips, title=t("cli.help.panel_title"), border_style="#334155", padding=(0, 1)))
 
-    tbl = Table(title="核心功能指令 (输入 / 自动弹出菜单)", border_style="#334155", header_style="bold #93c5fd")
-    tbl.add_column("Command", style="bold #60a5fa", no_wrap=True)
-    tbl.add_column("Description", style="#e2e8f0")
-    for cmd, desc in SLASH_COMMANDS:
+    tbl = Table(title=t("cli.help.table_title"), border_style="#334155", header_style="bold #93c5fd")
+    tbl.add_column(t("cli.help.col_command"), style="bold #60a5fa", no_wrap=True)
+    tbl.add_column(t("cli.help.col_description"), style="#e2e8f0")
+    for cmd, desc in get_slash_commands():
         tbl.add_row(cmd, desc)
-    tbl.add_row('@file:<path>', '注入本地源码文件上下文 (无需 MCP，含空格请加引号)')
-    tbl.add_row('@git', '注入当前仓库 git status + git diff 上下文 (无需 MCP)')
-    tbl.add_row('@img:<path>', '附加本地图片 (含空格加引号，如 @img:"D:\\a b\\1.png" 或 @img:"/Users/you/a b/1.png")')
-    tbl.add_row('?', '随时呼出本新手指南与核心指令提示框')
+    tbl.add_row('@file:<path>', t("cli.help.mention_file"))
+    tbl.add_row('@git', t("cli.help.mention_git"))
+    tbl.add_row('@img:<path>', t("cli.help.mention_img"))
+    tbl.add_row('?', t("cli.help.mention_q"))
     console.print(tbl)
 
 
@@ -278,7 +283,7 @@ def build_bottom_toolbar(state_cache: Dict[str, Any], client: httpx.Client, base
 
     st = state_cache.get("data")
     if not st or not st.get("ok"):
-        return HTML(" <style fg='#ef4444'><b>● 网页桥离线</b></style> <style fg='#94a3b8'>(请运行 一键启动-Gemini网页CLI 或 ./scripts/mac/launch-all.sh)</style> ")
+        return HTML(t("cli.status.offline_html"))
 
     ext = st.get("extension") or {}
     connected = bool(st.get("extension_connected"))
@@ -287,25 +292,25 @@ def build_bottom_toolbar(state_cache: Dict[str, Any], client: httpx.Client, base
 
     chunks = []
     if not connected:
-        chunks.append("<style fg='#ef4444'><b>● 扩展未连</b></style>")
+        chunks.append(f"<style fg='#ef4444'><b>{t('cli.status.ext_disconnected')}</b></style>")
     elif sess.get("busy"):
-        chunks.append("<style fg='#eab308'><b>● 生成中</b></style>")
+        chunks.append(f"<style fg='#eab308'><b>{t('cli.status.generating')}</b></style>")
     else:
-        chunks.append("<style fg='#22c55e'><b>● 网页桥</b></style>")
+        chunks.append(f"<style fg='#22c55e'><b>{t('cli.status.connected')}</b></style>")
 
     cur_pct = off.get("currentPct")
     wk_pct = off.get("weeklyPct")
     if isinstance(cur_pct, (int, float)):
         cur_rem = max(0, int(100 - cur_pct))
         c_col = "#ef4444" if cur_rem <= 15 else ("#eab308" if cur_rem <= 40 else "#22c55e")
-        q = f"<style fg='{c_col}'>网页余 <b>{cur_rem}%</b></style>"
+        q = f"<style fg='{c_col}'>{t('cli.status.quota_cur', pct=cur_rem)}</style>"
         if isinstance(wk_pct, (int, float)):
             wk_rem = max(0, int(100 - wk_pct))
             w_col = "#ef4444" if wk_rem <= 15 else ("#eab308" if wk_rem <= 40 else "#22c55e")
-            q += f" <style fg='#64748b'>·</style> <style fg='{w_col}'>周余 {wk_rem}%</style>"
+            q += f" <style fg='#64748b'>·</style> <style fg='{w_col}'>{t('cli.status.quota_wk', pct=wk_rem)}</style>"
         chunks.append(q)
     else:
-        chunks.append("<style fg='#94a3b8'>网页余 待同步(/usage)</style>")
+        chunks.append(f"<style fg='#94a3b8'>{t('cli.status.quota_pending')}</style>")
 
     turns = int(sess.get("turn_count") or 0)
     est_tok = int(sess.get("est_total_tokens") or 0)
@@ -313,7 +318,7 @@ def build_bottom_toolbar(state_cache: Dict[str, Any], client: httpx.Client, base
     ctx_pct = min(100, round(est_tok / hard_tok * 100))
     level = sess.get("guard_level") or "ok"
     ctx_col = "#ef4444" if (level == "hard" or ctx_pct >= 85) else ("#eab308" if (level == "soft" or ctx_pct >= 50) else "#60a5fa")
-    chunks.append(f"<style fg='{ctx_col}'>上下文 {turns}轮/{ctx_pct}%</style>")
+    chunks.append(f"<style fg='{ctx_col}'>{t('cli.status.context', turns=turns, pct=ctx_pct)}</style>")
 
     model = ext.get("active_model") or "Web"
     think = f"·{ext['thinking_level']}" if ext.get("thinking_level") else ""
@@ -667,7 +672,7 @@ class _StreamRenderer:
         star = "\033[38;2;96;165;250m✦\033[0m"
         sys.stdout.write(
             f"{star} \033[3;38;2;100;116;139mThought for {self.thought_elapsed_s}s · {n} steps "
-            f"(Ctrl+T 查看轨迹 · F2 隐藏/切换)\033[0m\n\n"
+            f"({t('cli.trace.hint_expand')})\033[0m\n\n"
         )
         sys.stdout.flush()
 
@@ -877,7 +882,7 @@ def toggle_trace_inplace_exact(console: Console, last_turn: Dict[str, Any], turn
     """Expand/collapse thinking trajectory IN-PLACE downward from the exact Win32 cursor row of `✦ Thought...`."""
     steps = last_turn.get("steps") or []
     if not steps:
-        console.print("[#64748b]当前暂无可展开的思考轨迹。[/]")
+        console.print(t("cli.trace.none_expandable"))
         return
 
     thought_y = last_turn.get("thought_y")
@@ -896,7 +901,7 @@ def toggle_trace_inplace_exact(console: Console, last_turn: Dict[str, Any], turn
     cols, _ = shutil.get_terminal_size((100, 30))
     new_expanded = not bool(last_turn.get("expanded"))
     elapsed_s = int(last_turn.get("elapsed_s") or 1)
-    hint = "Ctrl+T 折叠 · F2 隐藏/切换" if new_expanded else "Ctrl+T 展开 · F2 隐藏/切换"
+    hint = t("cli.trace.hint_collapse") if new_expanded else t("cli.trace.hint_expand")
     star = "\033[38;2;96;165;250m✦\033[0m"
 
     lines: list[str] = [
@@ -991,9 +996,9 @@ def show_trace_overlay(turn_history: list[Dict[str, Any]], start_idx: Optional[i
             turn_no = int(turn.get("turn_no") or (pos + 1))
 
             sys.stdout.write("\033[H\033[2J")
-            nav_hint = f"  [←/→ 切换轮次 {pos + 1}/{len(valid)}]" if len(valid) > 1 else ""
+            nav_hint = t("cli.trace.overlay_nav", pos=pos + 1, total=len(valid)) if len(valid) > 1 else ""
             sys.stdout.write(
-                f"\033[1;38;2;66;133;244m✦\033[0m \033[1;38;2;226;232;240mThinking Trajectory · 第 {turn_no} 轮\033[0m "
+                f"\033[1;38;2;66;133;244m✦\033[0m \033[1;38;2;226;232;240m{t('cli.trace.overlay_title', turn_no=turn_no)}\033[0m "
                 f"\033[38;2;148;163;184m({elapsed_s}s · {len(steps)} steps){nav_hint}\033[0m\r\n"
             )
             if prompt:
@@ -1002,7 +1007,7 @@ def show_trace_overlay(turn_history: list[Dict[str, Any]], start_idx: Optional[i
             for idx, s in enumerate(steps, start=1):
                 sys.stdout.write(f"\033[38;2;71;85;105m  {idx:>2}. │ \033[3;38;2;203;213;225m{s}\033[0m\r\n")
             sys.stdout.write(
-                "\r\n\033[38;2;100;116;139m←/→ 切换其他问题的思考轨迹  ·  按 Ctrl+T / Esc / Enter / q 返回原视角...\033[0m"
+                f"\r\n\033[38;2;100;116;139m{t('cli.trace.overlay_footer')}\033[0m"
             )
             sys.stdout.flush()
 
@@ -1048,7 +1053,7 @@ def show_trace_overlay(turn_history: list[Dict[str, Any]], start_idx: Optional[i
 def print_full_trace(console: Console, steps: list[str], elapsed_s: int) -> None:
     """Expand and display the complete thinking trajectory of the latest turn."""
     if not steps:
-        console.print("[#64748b]当前会话暂无可展开的思考轨迹。[/]")
+        console.print(t("cli.trace.none_session"))
         return
     star = Text("✦ ", style="bold #4285f4")
     hdr = Text.assemble(star, (f"Thinking Trajectory ({elapsed_s}s · {len(steps)} steps)", "bold #94a3b8"))
@@ -1082,7 +1087,7 @@ def _render_ansi_status_bar(st: Optional[Dict[str, Any]], *, busy: bool = True) 
     BG = "\033[48;2;11;17;32m"
     RESET = "\033[0m"
     if not st or not st.get("ok"):
-        return f"{BG}\033[1;38;2;239;68;68m ● 网页桥离线\033[0m{BG}\033[K{RESET}"
+        return f"{BG}\033[1;38;2;239;68;68m {t('cli.status.offline_ansi')}\033[0m{BG}\033[K{RESET}"
 
     ext = st.get("extension") or {}
     connected = bool(st.get("extension_connected"))
@@ -1091,29 +1096,29 @@ def _render_ansi_status_bar(st: Optional[Dict[str, Any]], *, busy: bool = True) 
 
     parts: list[str] = []
     if not connected:
-        parts.append("\033[1;38;2;239;68;68m● 扩展未连")
+        parts.append(f"\033[1;38;2;239;68;68m{t('cli.status.ext_disconnected')}")
     elif busy or sess.get("busy"):
-        parts.append("\033[1;38;2;234;179;8m● 生成中")
+        parts.append(f"\033[1;38;2;234;179;8m{t('cli.status.generating')}")
     else:
-        parts.append("\033[1;38;2;34;197;94m● 网页桥")
+        parts.append(f"\033[1;38;2;34;197;94m{t('cli.status.connected')}")
 
     cur_pct = off.get("currentPct")
     wk_pct = off.get("weeklyPct")
     if isinstance(cur_pct, (int, float)):
         cur_rem = max(0, int(100 - cur_pct))
-        q = f"\033[0m{BG}\033[38;2;34;197;94m网页余 \033[1m{cur_rem}%"
+        q = f"\033[0m{BG}\033[38;2;34;197;94m{t('cli.status.quota_cur', pct=cur_rem)}"
         if isinstance(wk_pct, (int, float)):
             wk_rem = max(0, int(100 - wk_pct))
-            q += f"\033[0m{BG}\033[38;2;100;116;139m · \033[38;2;34;197;94m周余 {wk_rem}%"
+            q += f"\033[0m{BG}\033[38;2;100;116;139m · \033[38;2;34;197;94m{t('cli.status.quota_wk', pct=wk_rem)}"
         parts.append(q)
     else:
-        parts.append(f"\033[0m{BG}\033[38;2;148;163;184m网页余 待同步(/usage)")
+        parts.append(f"\033[0m{BG}\033[38;2;148;163;184m{t('cli.status.quota_pending')}")
 
     turns = int(sess.get("turn_count") or 0)
     est_tok = int(sess.get("est_total_tokens") or 0)
     hard_tok = max(1, int(sess.get("hard_warn_tokens") or 250000))
     ctx_pct = min(100, round(est_tok / hard_tok * 100))
-    parts.append(f"\033[0m{BG}\033[38;2;96;165;250m上下文 {turns}轮/{ctx_pct}%")
+    parts.append(f"\033[0m{BG}\033[38;2;96;165;250m{t('cli.status.context', turns=turns, pct=ctx_pct)}")
 
     model = ext.get("active_model") or "Web"
     think = f"·{ext['thinking_level']}" if ext.get("thinking_level") else ""
@@ -1299,7 +1304,7 @@ def stream_rich(
                     last_trace_store["block_rows"] = 0
                 else:
                     # Exact visual rows from `✦ Thought...` through answer + trailing blank + next Rule line
-                    hint = "Ctrl+T 展开 · F2 隐藏/切换"
+                    hint = t("cli.trace.hint_expand")
                     hdr_line = f"✦ Thought for {elapsed_t}s · {len(renderer.thought_steps)} steps ({hint})"
                     blk: list[str] = [hdr_line]
                     if expand_thoughts:
@@ -1324,7 +1329,7 @@ def stream_rich(
             client.post(f"{base_url}/api/turn/stop", timeout=3.0)
         except Exception:
             pass
-        console.print("\n[#eab308][已强行打断本轮生成][/]")
+        console.print(t("cli.stream.aborted"))
         return 130
     except Exception as exc:
         clear_spinner()
@@ -1451,9 +1456,9 @@ def launch_companion_ui(console: Console, base_url: Optional[str] = None) -> Non
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-            console.print(f"[#22c55e]已唤起伴生小窗 ({resolved_url})[/]")
+            console.print(t("cli.ui.opened", url=resolved_url))
         except Exception as exc:
-            console.print(f"[bold #ef4444]唤起伴生小窗失败:[/] {exc}")
+            console.print(t("cli.ui.failed", exc=exc))
         return
 
     if sys.platform.startswith("linux"):
@@ -1473,9 +1478,9 @@ def launch_companion_ui(console: Console, base_url: Optional[str] = None) -> Non
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-            console.print(f"[#22c55e]已唤起伴生小窗 ({resolved_url})[/]")
+            console.print(t("cli.ui.opened", url=resolved_url))
         except Exception as exc:
-            console.print(f"[bold #ef4444]唤起伴生小窗失败:[/] {exc}\n[#94a3b8]手动打开 {resolved_url}[/]")
+            console.print(t("cli.ui.failed_manual", exc=exc, url=resolved_url))
         return
 
     if os.name != "nt":
@@ -1486,14 +1491,14 @@ def launch_companion_ui(console: Console, base_url: Optional[str] = None) -> Non
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-            console.print(f"[#22c55e]已唤起伴生小窗 ({resolved_url})[/]")
+            console.print(t("cli.ui.opened", url=resolved_url))
         except Exception as exc:
-            console.print(f"[bold #ef4444]唤起伴生小窗失败:[/] {exc}\n[#94a3b8]手动打开 {resolved_url}[/]")
+            console.print(t("cli.ui.failed_manual", exc=exc, url=resolved_url))
         return
 
     script = PROJECT_ROOT / "scripts" / "Open-Companion.ps1"
     if not script.exists():
-        console.print("[bold #ef4444]找不到 Open-Companion.ps1[/]")
+        console.print(t("cli.ui.missing_ps1"))
         return
     try:
         kwargs: Dict[str, Any] = {
@@ -1508,9 +1513,9 @@ def launch_companion_ui(console: Console, base_url: Optional[str] = None) -> Non
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
             **kwargs,
         )
-        console.print(f"[#22c55e]已唤起伴生小窗 ({resolved_url})[/]")
+        console.print(t("cli.ui.opened", url=resolved_url))
     except Exception as exc:
-        console.print(f"[bold #ef4444]唤起伴生小窗失败:[/] {exc}")
+        console.print(t("cli.ui.failed", exc=exc))
 
 
 def toggle_browser_window(console: Console, client: httpx.Client, base_url: str, action: str = "toggle") -> None:
@@ -1519,17 +1524,17 @@ def toggle_browser_window(console: Console, client: httpx.Client, base_url: str,
         data = r.json() if r.status_code == 200 else {}
         if data.get("ok"):
             if data.get("hidden") is True:
-                console.print("[#94a3b8]已将 Gemini 网页窗口隐藏到后台[/]")
+                console.print(t("cli.browser.hidden"))
             else:
-                console.print("[#60a5fa]已将后台 Gemini 网页窗口显示到桌面[/]")
+                console.print(t("cli.browser.shown"))
         else:
             err = str(data.get("error") or "").strip()
             if err:
                 console.print(f"[#eab308]{err}[/]")
             else:
-                console.print("[#eab308]未找到可切换的专用 Gemini 浏览器窗口[/]")
+                console.print(t("cli.browser.not_found"))
     except Exception as exc:
-        console.print(f"[bold #ef4444]切换网页窗口失败:[/] {exc}")
+        console.print(t("cli.browser.failed", exc=exc))
 
 
 def _is_shift_pressed_win32() -> bool:
@@ -1553,8 +1558,10 @@ def run_tui(client: httpx.Client, base_url: str, token: str) -> int:
     last_trace: Dict[str, Any] = {"steps": [], "elapsed_s": 0}
     turn_history: list[Dict[str, Any]] = []
     trace_mode = "collapsed"  # collapsed (agy rolling) | expanded | hidden
-    print_banner(console, base_url, state_cache["data"])
     _cfg = (state_cache["data"] or {}).get("config") if isinstance(state_cache["data"], dict) else None
+    if _cfg:
+        set_language(get_language(_cfg))
+    print_banner(console, base_url, state_cache["data"])
     start_background_update_check(PROJECT_ROOT, current_version=CLI_VERSION, config=_cfg)
 
     pt_style = PTStyle.from_dict(
@@ -1599,7 +1606,7 @@ def run_tui(client: httpx.Client, base_url: str, token: str) -> int:
     @kb.add("c-t", eager=True)
     def _open_trace_overlay(event) -> None:
         if not any(t.get("steps") for t in turn_history):
-            run_in_terminal(lambda: console.print("[#64748b]当前暂无可查看的思考轨迹。[/]"))
+            run_in_terminal(lambda: console.print(t("cli.trace.none_viewable")))
             return
         run_in_terminal(lambda: show_trace_overlay(turn_history))
 
@@ -1611,14 +1618,14 @@ def run_tui(client: httpx.Client, base_url: str, token: str) -> int:
         order = ["collapsed", "hidden", "expanded"]
         trace_mode = order[(order.index(trace_mode) + 1) % len(order)]
         labels = {
-            "collapsed": "[#94a3b8]思考轨迹模式：agy 单行折叠滚动 (F2 切换)[/]",
-            "hidden": "[#94a3b8]思考轨迹模式：已隐藏，仅输出正文 (F2 切换)[/]",
-            "expanded": "[#60a5fa]思考轨迹模式：默认全部展开 (F2 切换)[/]",
+            "collapsed": t("cli.trace.mode_collapsed_f2"),
+            "hidden": t("cli.trace.mode_hidden_f2"),
+            "expanded": t("cli.trace.mode_expanded_f2"),
         }
         msg = labels[trace_mode]
         run_in_terminal(lambda: console.print(msg))
 
-    reserved_cmds = tuple(c.split(" ", 1)[0] for c, _ in SLASH_COMMANDS)
+    reserved_cmds = tuple(c.split(" ", 1)[0] for c, _ in get_slash_commands())
     feature_router = FeatureRouter(
         project_root=PROJECT_ROOT,
         cwd=Path.cwd(),
@@ -1676,11 +1683,22 @@ def run_tui(client: httpx.Client, base_url: str, token: str) -> int:
             continue
         low = user_in.lower()
         if low in {"/exit", "/quit", "exit", "quit"}:
-            console.print("[#64748b]正在关闭桥接与后台浏览器进程...[/]")
+            console.print(t("cli.exit.stopping"))
             shutdown_all_processes()
             return 0
         if low in {"/ui", "/panel", "/companion"}:
             launch_companion_ui(console)
+            continue
+        if low == "/lang" or low.startswith("/lang "):
+            arg = low.split(" ", 1)[1].strip() if " " in low else ""
+            avail = ", ".join(available_languages())
+            if not arg:
+                console.print(t("cli.lang.current", lang=get_language(), available=avail))
+            elif arg in available_languages():
+                new_lang = set_language(arg)
+                console.print(t("cli.lang.switched", lang=new_lang))
+            else:
+                console.print(t("cli.lang.unsupported", lang=arg, available=avail))
             continue
         if low == "/trace" or low.startswith("/trace "):
             arg = low.split(" ", 1)[1].strip() if " " in low else ""
@@ -1688,20 +1706,20 @@ def run_tui(client: httpx.Client, base_url: str, token: str) -> int:
                 order = ["collapsed", "hidden", "expanded"]
                 trace_mode = order[(order.index(trace_mode) + 1) % len(order)]
                 labels = {
-                    "collapsed": "[#94a3b8]思考轨迹模式：agy 单行折叠滚动 (Ctrl+O 切换)[/]",
-                    "hidden": "[#94a3b8]思考轨迹模式：已隐藏，仅输出正文 (Ctrl+O 切换)[/]",
-                    "expanded": "[#60a5fa]思考轨迹模式：默认全部展开 (Ctrl+O 切换)[/]",
+                    "collapsed": t("cli.trace.mode_collapsed_ctrlo"),
+                    "hidden": t("cli.trace.mode_hidden_ctrlo"),
+                    "expanded": t("cli.trace.mode_expanded_ctrlo"),
                 }
                 console.print(labels[trace_mode])
             elif arg == "on":
                 trace_mode = "expanded"
-                console.print("[#60a5fa]思考轨迹已切换为：默认全部展开[/]")
+                console.print(t("cli.trace.switched_on"))
             elif arg in {"off", "collapse", "collapsed"}:
                 trace_mode = "collapsed"
-                console.print("[#94a3b8]思考轨迹已切换为：agy 折叠单行滚动（按 Ctrl+T 或 /trace 展开）[/]")
+                console.print(t("cli.trace.switched_off"))
             elif arg in {"hide", "none", "mute"}:
                 trace_mode = "hidden"
-                console.print("[#94a3b8]已关闭思考轨迹显示（仅输出正文；随时可按 Ctrl+O 或 /trace off 恢复）[/]")
+                console.print(t("cli.trace.switched_hide"))
             else:
                 print_full_trace(console, last_trace["steps"], last_trace["elapsed_s"])
             continue

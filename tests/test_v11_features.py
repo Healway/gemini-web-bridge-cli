@@ -79,8 +79,8 @@ def test_context_inject_files_spaces_binary_and_missing(tmp_path: Path) -> None:
     assert len(res.injected_files) == 2
     assert "def hi():" in res.prompt
     assert "important spec" in res.prompt
-    assert any("二进制" in w for w in res.warnings)
-    assert any("未找到" in w for w in res.warnings)
+    assert any("binary" in w.lower() for w in res.warnings)
+    assert any("not found" in w.lower() for w in res.warnings)
 
 
 def test_context_inject_git_diff(tmp_path: Path) -> None:
@@ -161,7 +161,7 @@ def test_checkpoint_save_list_restore_and_review(tmp_path: Path) -> None:
 
     # Clean repo -> /review reports no tracked diffs
     ok_clean, msg_clean = build_review_prompt(repo)
-    assert ok_clean is False and "没有未提交" in msg_clean
+    assert ok_clean is False and "No uncommitted" in msg_clean
 
     # Edit tracked file -> save checkpoint -> corrupt file -> restore checkpoint
     (repo / "app.py").write_text("print('good-edit')\n", encoding="utf-8")

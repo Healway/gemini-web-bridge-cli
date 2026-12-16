@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+from bridge.i18n import t
+
 
 @dataclass
 class CustomCommand:
@@ -39,7 +41,7 @@ class CustomCommand:
 def _parse_command_file(path: Path) -> CustomCommand:
     raw = path.read_text(encoding="utf-8", errors="replace").strip()
     lines = raw.splitlines()
-    desc = f"自定义命令 ({path.name})"
+    desc = t("feat.custom_cmd.default_desc", name=path.name)
     body_lines = lines
 
     # Support optional lightweight YAML frontmatter (`description: ...`)

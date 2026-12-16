@@ -296,10 +296,32 @@ fi
 
 log_info "[Engine] Launching browser with profile '$PROFILE' ($PROFILE_DIR)..."
 if [[ "$BROWSER" == "firefox" ]]; then
+  BUILD_FF_SCRIPT="$ROOT/scripts/build-firefox-ext.sh"
+  FF_EXT_MANIFEST="$ROOT/extension-firefox/manifest.json"
+  if [[ -x "$BUILD_FF_SCRIPT" || -f "$BUILD_FF_SCRIPT" ]]; then
+    NEED_FF_BUILD=0
+    if [[ ! -f "$FF_EXT_MANIFEST" ]]; then
+      NEED_FF_BUILD=1
+    elif find "$ROOT/extension" -type f -newer "$FF_EXT_MANIFEST" 2>/dev/null | grep -q .; then
+      NEED_FF_BUILD=1
+    fi
+    if [[ "$NEED_FF_BUILD" -eq 1 ]]; then
+      log_info "[Engine] Building Firefox extension bundle..."
+      bash "$BUILD_FF_SCRIPT" >/dev/null
+    fi
+  fi
+  FF_USER_JS="$PROFILE_DIR/user.js"
+  if [[ ! -f "$FF_USER_JS" ]] || ! grep -q "network.websocket.allowInsecureFromHTTPS" "$FF_USER_JS" 2>/dev/null; then
+    cat >>"$FF_USER_JS" <<'FFPREF'
+// Allow plain ws://127.0.0.1 local bridge WebSocket connection in isolated profile
+user_pref("network.websocket.allowInsecureFromHTTPS", true);
+FFPREF
+  fi
   BROWSER_ARGS=(
     "--profile" "$PROFILE_DIR"
     "--no-remote"
     "https://gemini.google.com/app"
+    "about:debugging#/runtime/this-firefox"
   )
 else
   BROWSER_ARGS=(

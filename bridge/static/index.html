@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gemini Web Bridge Companion</title>
+  <title>Gemini Web Bridge</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -12,16 +12,16 @@
       <div class="header-top">
         <div class="brand">
           <span class="dot" id="wsDot"></span>
-          <h1 data-i18n="title">Gemini 网页桥接伴生窗</h1>
+          <h1 data-i18n="title">Gemini Web Bridge</h1>
         </div>
         <div class="badges">
-          <button id="btnToggleBrowser" class="lang-btn" data-i18n="btnHideBrowser" title="Hide/Show Gemini browser window">隐藏网页</button>
-          <button id="btnLangToggle" class="lang-btn" title="Switch Chinese / English">EN</button>
+          <button id="btnToggleBrowser" class="lang-btn" data-i18n="btnHideBrowser" title="Hide/Show Gemini browser window">Hide Web</button>
+          <button id="btnLangToggle" class="lang-btn" title="Switch Chinese / English">中文</button>
           <span class="pill" id="wsBadge">WS: ...</span>
-          <span class="pill pill-muted" id="aaBadge" data-i18n-title="aaTitle" title="Always Allow 自动确认次数（今日 / 累计）">AA: 0/0</span>
+          <span class="pill pill-muted" id="aaBadge" data-i18n-title="aaTitle" title="Always Allow auto-confirm clicks (today / total)">AA: 0/0</span>
         </div>
       </div>
-      <div class="tab-line" id="tabUrl">未检测到已连接的 gemini.google.com 标签页</div>
+      <div class="tab-line" id="tabUrl">No active https://gemini.google.com tab connected</div>
     </header>
 
     <div id="updateBanner" class="notice-bar notice-info hidden"></div>
@@ -29,38 +29,38 @@
 
     <!-- Account Profile, Model & Chat/Task Mode -->
     <section class="card">
-      <div class="section-title" data-i18n="secAccountModel">账号目录、模型与对话模式</div>
+      <div class="section-title" data-i18n="secAccountModel">Account Profile, Model &amp; Mode</div>
 
       <div class="row">
-        <label class="field-label" for="profileSelect" data-i18n="lblProfile">账号</label>
+        <label class="field-label" for="profileSelect" data-i18n="lblProfile">Profile</label>
         <select id="profileSelect" class="input"></select>
-        <button id="btnSwitchProfile" class="btn btn-primary" data-i18n="btnSwitch">切换</button>
-        <button id="btnToggleAddProfile" class="btn" data-i18n="btnAdd">+ 新增</button>
+        <button id="btnSwitchProfile" class="btn btn-primary" data-i18n="btnSwitch">Switch</button>
+        <button id="btnToggleAddProfile" class="btn" data-i18n="btnAdd">+ Add</button>
       </div>
 
       <div id="addProfileBox" class="sub-box hidden">
         <div class="row">
-          <input id="newProfileId" class="input" data-i18n-placeholder="phProfileId" placeholder="账号 ID（如 alt1, pro2）" />
-          <input id="newProfileLabel" class="input" data-i18n-placeholder="phProfileLabel" placeholder="显示名称" />
+          <input id="newProfileId" class="input" data-i18n-placeholder="phProfileId" placeholder="Profile ID (e.g. alt1, pro2)" />
+          <input id="newProfileLabel" class="input" data-i18n-placeholder="phProfileLabel" placeholder="Display label" />
         </div>
         <div class="row">
-          <input id="newProfileApp" class="input" data-i18n-placeholder="phMcpApp" placeholder="MCP 应用名 (Local Shell Mcp)" value="Local Shell Mcp" />
-          <input id="newProfileChip" class="input input-sm" data-i18n-placeholder="phChipQuery" placeholder="气泡词" value="Local" />
-          <button id="btnCreateProfile" class="btn btn-primary" data-i18n="btnCreate">创建</button>
+          <input id="newProfileApp" class="input" data-i18n-placeholder="phMcpApp" placeholder="MCP App Name (Local Shell Mcp)" value="Local Shell Mcp" />
+          <input id="newProfileChip" class="input input-sm" data-i18n-placeholder="phChipQuery" placeholder="Chip query" value="Local" />
+          <button id="btnCreateProfile" class="btn btn-primary" data-i18n="btnCreate">Create</button>
         </div>
       </div>
 
       <div class="row" style="margin-top:8px;">
-        <label class="field-label" for="modelSelect" data-i18n="lblModel">模型</label>
+        <label class="field-label" for="modelSelect" data-i18n="lblModel">Model</label>
         <select id="modelSelect" class="input">
-          <option value="">(未检测)</option>
+          <option value="">(Not detected)</option>
         </select>
-        <button id="btnSwitchModel" class="btn btn-primary" data-i18n="btnApply">应用</button>
-        <button id="btnRefreshModels" class="btn" data-i18n-title="tipRefreshModels" title="刷新网页端可用模型">↻</button>
+        <button id="btnSwitchModel" class="btn btn-primary" data-i18n="btnApply">Apply</button>
+        <button id="btnRefreshModels" class="btn" data-i18n-title="tipRefreshModels" title="Read available models from Gemini Web">↻</button>
       </div>
 
       <div class="row" style="margin-top:8px;">
-        <label class="field-label" data-i18n="lblThink">思考</label>
+        <label class="field-label" data-i18n="lblThink">Think</label>
         <div class="segmented flex-1" id="thinkingSegmented" style="margin-top:0;">
           <button data-think="low" class="seg-btn">Low</button>
           <button data-think="medium" class="seg-btn">Medium</button>
@@ -70,10 +70,10 @@
       </div>
 
       <div class="row" style="margin-top:8px;">
-        <label class="field-label" data-i18n="lblWebMode">模式</label>
+        <label class="field-label" data-i18n="lblWebMode">Mode</label>
         <div class="segmented segmented-2 flex-1" id="chatModeSegmented" style="margin-top:0;">
-          <button data-chatmode="chat" class="seg-btn active" data-i18n="chatModeChat">Chat（默认对话）</button>
-          <button data-chatmode="task" class="seg-btn" data-i18n="chatModeTask">Task（自主任务）</button>
+          <button data-chatmode="chat" class="seg-btn active" data-i18n="chatModeChat">Chat (Default)</button>
+          <button data-chatmode="task" class="seg-btn" data-i18n="chatModeTask">Task (Agentic)</button>
         </div>
       </div>
     </section>
@@ -81,47 +81,47 @@
     <!-- Session Context Meter & Handoff -->
     <section class="card">
       <div class="row space-between">
-        <div class="section-title" style="margin:0;" data-i18n="secContext">会话上下文护栏</div>
-        <span class="small-meta" id="contextSummary">0 轮 · ~0K / 250K</span>
+        <div class="section-title" style="margin:0;" data-i18n="secContext">Session Context Meter</div>
+        <span class="small-meta" id="contextSummary">0 turns · ~0K / 250K</span>
       </div>
       <div class="meter-track">
         <div class="meter-fill" id="contextBar" style="width:0%"></div>
       </div>
       <div class="row space-between small-meta" style="margin-top:4px;">
-        <span id="toolCardStat">工具卡片: 0</span>
+        <span id="toolCardStat">Tool cards: 0</span>
         <label class="checkbox-label" style="font-size:11px;">
           <input type="checkbox" id="cfgAutoHandoff" />
-          <span data-i18n="chkAutoHandoff">满阈值自动滚存</span>
+          <span data-i18n="chkAutoHandoff">Auto-handoff at limit</span>
         </label>
       </div>
       <div class="small-meta" id="handoffBadge" style="margin-top:2px;"></div>
       <div class="row" style="margin-top:8px;">
-        <button id="btnHandoff" class="btn btn-accent flex-1" data-i18n="btnHandoff">一键滚存交接 (/handoff)</button>
-        <button id="btnNewChat" class="btn flex-1" data-i18n="btnNewChat">新建对话 (/new)</button>
+        <button id="btnHandoff" class="btn btn-accent flex-1" data-i18n="btnHandoff">Handoff Rollover (/handoff)</button>
+        <button id="btnNewChat" class="btn flex-1" data-i18n="btnNewChat">New Chat (/new)</button>
       </div>
     </section>
 
     <!-- Official Usage Limits & Local Ledger -->
     <section class="card">
       <div class="row space-between">
-        <div class="section-title" style="margin:0;" data-i18n="secUsage">官方配额与本地账本</div>
-        <button id="btnRefreshUsage" class="btn btn-sm" data-i18n="btnRefreshUsage">同步官方额度</button>
+        <div class="section-title" style="margin:0;" data-i18n="secUsage">Usage Limits &amp; Local Ledger</div>
+        <button id="btnRefreshUsage" class="btn btn-sm" data-i18n="btnRefreshUsage">Refresh Official</button>
       </div>
 
       <div id="quotaNotice" class="alert hidden"></div>
 
       <div class="usage-grid">
         <div class="usage-box">
-          <div class="usage-label" data-i18n="lblCurUsage">当前窗口用量（官方）</div>
+          <div class="usage-label" data-i18n="lblCurUsage">Current Usage (Official)</div>
           <div class="usage-value" id="offCurPct">—</div>
           <div class="meter-track meter-thin"><div class="meter-fill" id="offCurBar" style="width:0%"></div></div>
-          <div class="usage-sub" id="offCurReset">尚未同步</div>
+          <div class="usage-sub" id="offCurReset">Not synced yet</div>
         </div>
         <div class="usage-box">
-          <div class="usage-label" data-i18n="lblWkUsage">每周限额（官方）</div>
+          <div class="usage-label" data-i18n="lblWkUsage">Weekly Limit (Official)</div>
           <div class="usage-value" id="offWkPct">—</div>
           <div class="meter-track meter-thin"><div class="meter-fill" id="offWkBar" style="width:0%"></div></div>
-          <div class="usage-sub" id="offWkReset">点击同步官方额度</div>
+          <div class="usage-sub" id="offWkReset">Click Refresh Official</div>
         </div>
       </div>
 
@@ -133,47 +133,47 @@
     <!-- MCP Prefix Controls -->
     <section class="card">
       <div class="row space-between">
-        <div class="section-title" style="margin:0;" data-i18n="secMcp">MCP 自动前缀控制</div>
-        <span class="small-meta" id="saveHint" data-i18n="hintAutoSave">自动写入 config.json</span>
+        <div class="section-title" style="margin:0;" data-i18n="secMcp">MCP Prefix Controls</div>
+        <span class="small-meta" id="saveHint" data-i18n="hintAutoSave">Auto-saved to config.json</span>
       </div>
 
       <div class="segmented" id="modeSegmented">
-        <button data-mode="always" class="seg-btn active" data-i18n="modeAlways">始终附加</button>
-        <button data-mode="first_turn" class="seg-btn" data-i18n="modeFirstTurn">仅首轮</button>
-        <button data-mode="manual" class="seg-btn" data-i18n="modeManual">手动 (/mcp)</button>
+        <button data-mode="always" class="seg-btn active" data-i18n="modeAlways">Always</button>
+        <button data-mode="first_turn" class="seg-btn" data-i18n="modeFirstTurn">First Turn</button>
+        <button data-mode="manual" class="seg-btn" data-i18n="modeManual">Manual</button>
       </div>
 
       <div class="row" style="margin-top:8px;">
-        <input id="cfgAppName" class="input flex-1" data-i18n-placeholder="phAppName" placeholder="已绑定应用名（如 Local Shell Mcp）" />
-        <input id="cfgChipQuery" class="input input-sm" data-i18n-placeholder="phChipQuery" placeholder="气泡触发词" />
+        <input id="cfgAppName" class="input flex-1" data-i18n-placeholder="phAppName" placeholder="Connected App Name (e.g. Local Shell Mcp)" />
+        <input id="cfgChipQuery" class="input input-sm" data-i18n-placeholder="phChipQuery" placeholder="Chip query" />
       </div>
 
       <div class="row space-between" style="margin-top:8px;">
         <label class="checkbox-label">
           <input type="checkbox" id="cfgTriggerChip" />
-          <span data-i18n="chkTriggerChip">触发真实 @Chip 弹窗选择</span>
+          <span data-i18n="chkTriggerChip">Trigger real @Chip popover</span>
         </label>
         <select id="cfgExtraScope" class="input input-sm">
-          <option value="first_turn" data-i18n="optExtraFirst">附加提示: 仅首轮</option>
-          <option value="always" data-i18n="optExtraAlways">附加提示: 始终</option>
+          <option value="first_turn" data-i18n="optExtraFirst">Extra: First turn</option>
+          <option value="always" data-i18n="optExtraAlways">Extra: Always</option>
         </select>
       </div>
 
-      <textarea id="cfgExtraPrefix" class="textarea" rows="2" data-i18n-placeholder="phExtraPrefix" placeholder="可选附加指令前缀..."></textarea>
+      <textarea id="cfgExtraPrefix" class="textarea" rows="2" data-i18n-placeholder="phExtraPrefix" placeholder="Optional extra instruction prefix..."></textarea>
     </section>
 
     <!-- Quick Image Drop / Paste Zone -->
     <section class="card">
       <div class="row space-between">
-        <div class="section-title" style="margin:0;" data-i18n="secUpload">图片拖拽 / 粘贴速传</div>
+        <div class="section-title" style="margin:0;" data-i18n="secUpload">Quick Image Upload / Paste</div>
         <label class="checkbox-label">
           <input type="checkbox" id="chkInjectComposer" checked />
-          <span data-i18n="chkInjectGemini">直接注入网页输入框</span>
+          <span data-i18n="chkInjectGemini">Inject to Gemini</span>
         </label>
       </div>
       <div id="dropZone" class="drop-zone" tabindex="0">
-        <div data-i18n="dropTitle">拖入图片、点击选择，或直接按 Ctrl+V 粘贴截图</div>
-        <div class="small-meta" data-i18n="dropSub">自动保存至 media\ 并复制 @img:... 到剪贴板（供 agy CLI 使用）</div>
+        <div data-i18n="dropTitle">Drop image here, click to pick, or press Ctrl+V</div>
+        <div class="small-meta" data-i18n="dropSub">Saves to media\ and copies @img:... for agy CLI</div>
         <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
       </div>
       <div id="uploadFeedback" class="upload-feedback hidden"></div>
@@ -182,14 +182,14 @@
     <!-- Received Media Gallery -->
     <section class="card">
       <div class="row space-between">
-        <div class="section-title" style="margin:0;"><span data-i18n="secMedia">媒体画廊</span> (<span id="mediaCount">0</span>)</div>
+        <div class="section-title" style="margin:0;"><span data-i18n="secMedia">Media Gallery</span> (<span id="mediaCount">0</span>)</div>
         <label class="checkbox-label">
           <input type="checkbox" id="cfgAutoOpenMedia" />
-          <span data-i18n="chkAutoOpen">收到新图自动打开</span>
+          <span data-i18n="chkAutoOpen">Auto-open new</span>
         </label>
       </div>
       <div id="mediaGrid" class="media-grid">
-        <div class="small-meta" data-i18n="mediaEmpty">暂无已保存图片。</div>
+        <div class="small-meta" data-i18n="mediaEmpty">No images saved yet.</div>
       </div>
     </section>
   </div>

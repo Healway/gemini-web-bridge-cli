@@ -9,6 +9,9 @@
       "strict_min_version": "128.0"
     }
   },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self';"
+  },
   "permissions": [
     "storage",
     "scripting",

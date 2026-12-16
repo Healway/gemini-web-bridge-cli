@@ -3,7 +3,7 @@
   "port": 18765,
   "check_updates": true,
   "ui": {
-    "language": "zh"
+    "language": "en"
   },
   "gemini_mode": "task",
   "profiles": {

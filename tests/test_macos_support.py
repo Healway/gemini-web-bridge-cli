@@ -192,7 +192,6 @@ def test_api_browser_visibility_macos_success_and_accessibility_error(
         assert body["ok"] is False
         assert body["windows"] == 0
         assert body["hidden"] is False
-        assert "辅助功能" in body["error"]
         assert "Accessibility" in body["error"]
 
 
@@ -414,7 +413,7 @@ def test_api_browser_visibility_macos_zero_windows_and_automation_error(
         b0 = r0.json()
         assert b0["ok"] is False
         assert b0["windows"] == 0
-        assert "窗口" in b0["error"]
+        assert "window" in b0["error"].lower()
 
     def fake_run_1743(cmd, **kwargs):
         if cmd[0] == "ps":
@@ -434,7 +433,6 @@ def test_api_browser_visibility_macos_zero_windows_and_automation_error(
         assert r1.status_code == 200
         b1 = r1.json()
         assert b1["ok"] is False
-        assert "自动化" in b1["error"]
         assert "Automation" in b1["error"]
 
 

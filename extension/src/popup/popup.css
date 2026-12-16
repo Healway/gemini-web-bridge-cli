@@ -112,6 +112,31 @@ body {
   border: 1px solid var(--border);
 }
 
+.hd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.lang-select {
+  height: 22px;
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-secondary);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  cursor: pointer;
+  outline: none;
+}
+
+.lang-select:hover {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
 /* Status Panel */
 .status-panel {
   display: flex;

@@ -13,6 +13,8 @@ from os.path import expanduser
 from pathlib import Path
 from typing import List, Tuple
 
+from bridge.i18n import t
+
 _FILE_MENTION_RE = re.compile(
     r'@file:(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\])+))',
     re.IGNORECASE,
@@ -106,7 +108,7 @@ def expand_prompt_mentions(
             return match.group(0)
         expanded_path = expanduser(raw_path)
         if raw_path.startswith("~") and expanded_path == raw_path:
-            result.warnings.append(f"@file 未找到文件: {raw_path}")
+            result.warnings.append(t("feat.ctx.file_not_found", path=raw_path))
             return match.group(0)
         candidate = Path(expanded_path)
         resolved = candidate if candidate.is_absolute() else (cwd / candidate)
@@ -126,7 +128,7 @@ def expand_prompt_mentions(
                 resolved = alt_res
                 raw_path = unescaped
         if not resolved.exists() or not resolved.is_file():
-            result.warnings.append(f"@file 未找到文件: {raw_path}")
+            result.warnings.append(t("feat.ctx.file_not_found", path=raw_path))
             return match.group(0)
         if resolved in seen_files:
             return f"`{raw_path}`"
@@ -134,10 +136,10 @@ def expand_prompt_mentions(
         try:
             data = resolved.read_bytes()
         except Exception as exc:
-            result.warnings.append(f"@file 读取失败 ({raw_path}): {exc}")
+            result.warnings.append(t("feat.ctx.file_read_failed", path=raw_path, exc=exc))
             return match.group(0)
         if _is_probably_binary(data):
-            result.warnings.append(f"@file 跳过二进制文件: {raw_path}")
+            result.warnings.append(t("feat.ctx.file_binary_skipped", path=raw_path))
             return match.group(0)
 
         truncated = False
@@ -164,7 +166,7 @@ def expand_prompt_mentions(
             result.injected_git = True
             cleaned = _GIT_MENTION_RE.sub("the attached Git status & diff", cleaned)
         else:
-            result.warnings.append(f"@git 跳过: {git_block}")
+            result.warnings.append(t("feat.ctx.git_skipped", reason=git_block))
 
     if blocks:
         context_blob = "\n\n".join(blocks)

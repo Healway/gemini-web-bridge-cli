@@ -198,8 +198,8 @@
     },
   };
 
-  let lang = localStorage.getItem('gwb_lang') || 'zh';
-  if (!I18N[lang]) lang = 'zh';
+  let lang = localStorage.getItem('gwb_lang') || 'en';
+  if (!I18N[lang]) lang = 'en';
   let currentState = null;
   let configDebounce = 0;
   let toastTimer = 0;

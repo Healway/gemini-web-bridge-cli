@@ -10,6 +10,7 @@ set -euo pipefail
 HIDE_BROWSER=0
 WITH_COMPANION=0
 NO_COMPANION=0
+BROWSER="auto"
 CLI_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -24,6 +25,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-companion)
       NO_COMPANION=1
+      shift
+      ;;
+    --browser)
+      BROWSER="${2:-auto}"
+      shift 2
+      ;;
+    --browser=*)
+      BROWSER="${1#*=}"
       shift
       ;;
     --)
@@ -110,22 +119,58 @@ PROFILE_DIR="$PROFILES_ROOT/$ACTIVE_PROFILE"
 ENGINE_PIDS="$(PYTHONPATH="$ROOT" "$VENV_PYTHON" -m bridge.mac_proc find-browser-pids --profile-dir "$PROFILE_DIR" 2>/dev/null || true)"
 
 if [[ -z "$ENGINE_PIDS" ]] && ! is_ext_connected "$HEALTH_JSON"; then
-  bash "$SCRIPT_DIR/start-engine.sh" --profile "$ACTIVE_PROFILE" --off-screen --quiet >/dev/null
-  for _ in $(seq 1 24); do
-    sleep 0.5
-    H="$(get_health_json)"
-    if is_ext_connected "$H"; then
-      HEALTH_JSON="$H"
-      break
+  if [[ "$BROWSER" == "firefox" ]]; then
+    bash "$SCRIPT_DIR/start-engine.sh" --profile "$ACTIVE_PROFILE" --browser firefox --quiet >/dev/null
+    for _ in $(seq 1 8); do
+      sleep 0.5
+      H="$(get_health_json)"
+      if is_ext_connected "$H"; then
+        HEALTH_JSON="$H"
+        break
+      fi
+    done
+    if ! is_ext_connected "$HEALTH_JSON"; then
+      echo ""
+      echo "[Firefox Setup] Quick 3-step activation:"
+      echo "  1. In the Firefox 'about:debugging' tab, click 'Load Temporary Add-on...'"
+      echo "  2. Select: $ROOT/extension-firefox/manifest.json"
+      echo "  3. Switch to the Gemini tab and sign into Google (first time only)"
+      echo ""
+      printf "Waiting for extension to connect (or press Enter to open CLI now)... "
+      for _ in $(seq 1 240); do
+        H="$(get_health_json)"
+        if is_ext_connected "$H"; then
+          HEALTH_JSON="$H"
+          echo ""
+          echo "[Firefox Setup] Extension connected!"
+          break
+        fi
+        if read -r -t 0.5 _ 2>/dev/null; then
+          echo ""
+          break
+        fi
+      done
     fi
-  done
+  else
+    bash "$SCRIPT_DIR/start-engine.sh" --profile "$ACTIVE_PROFILE" --browser "$BROWSER" --off-screen --quiet >/dev/null
+    for _ in $(seq 1 24); do
+      sleep 0.5
+      H="$(get_health_json)"
+      if is_ext_connected "$H"; then
+        HEALTH_JSON="$H"
+        break
+      fi
+    done
+  fi
 fi
 
-# Always hide dedicated browser window in the background on startup (best-effort)
-curl --noproxy '*' -fsS --max-time 5 \
-  -X POST "${BASE_URL}/api/browser/visibility" \
-  -H "Content-Type: application/json" \
-  -d '{"action":"hide"}' >/dev/null 2>&1 || true
+# Always hide dedicated browser window in the background on startup (best-effort; skip if Firefox still waiting)
+if [[ "$BROWSER" != "firefox" ]] || is_ext_connected "$HEALTH_JSON"; then
+  curl --noproxy '*' -fsS --max-time 5 \
+    -X POST "${BASE_URL}/api/browser/visibility" \
+    -H "Content-Type: application/json" \
+    -d '{"action":"hide"}' >/dev/null 2>&1 || true
+fi
 
 # 3. Companion mini-window is opened on demand via `/ui` (or pass --with-companion)
 if [[ "$WITH_COMPANION" -eq 1 && "$NO_COMPANION" -eq 0 ]]; then

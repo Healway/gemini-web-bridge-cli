@@ -255,7 +255,7 @@ def test_cli_banner_and_router_update_command(tmp_path: Path, monkeypatch: pytes
     )
     assert handled is True
     assert prompt is None
-    assert "已关闭" in console2.export_text()
+    assert "disabled" in console2.export_text().lower()
 
 
 def test_api_extension_reload_and_cli_reload_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

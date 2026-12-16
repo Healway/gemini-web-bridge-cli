@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from bridge.i18n import t
+
 from .context_inject import collect_git_context
 
 CHECKPOINT_REF_PREFIX = "refs/gemini-bridge/checkpoints"
@@ -78,11 +80,11 @@ def create_checkpoint(cwd: Path, note: str = "") -> Tuple[bool, str, Optional[Ch
     """Create a non-destructive Git snapshot of current tracked working-tree state."""
     root = _repo_root(cwd)
     if root is None:
-        return False, "当前目录不是 Git 仓库，无法创建 /checkpoint 快照。", None
+        return False, t("feat.cp.not_git_create"), None
 
     rc_head, head_sha, err_head = _git(root, ["rev-parse", "HEAD"])
     if rc_head != 0 or not head_sha:
-        return False, f"Git 仓库尚无初始提交，无法创建快照: {err_head}", None
+        return False, t("feat.cp.no_initial_commit", err=err_head), None
 
     _, branch, _ = _git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     rc_stash, stash_sha, _ = _git(root, ["stash", "create", note or "gemini-bridge-checkpoint"])
@@ -95,7 +97,7 @@ def create_checkpoint(cwd: Path, note: str = "") -> Tuple[bool, str, Optional[Ch
 
     rc_ref, _, err_ref = _git(root, ["update-ref", f"{CHECKPOINT_REF_PREFIX}/{cp_id}", snap_sha])
     if rc_ref != 0:
-        return False, f"保存快照引用失败: {err_ref}", None
+        return False, t("feat.cp.ref_failed", err=err_ref), None
 
     info = CheckpointInfo(
         checkpoint_id=cp_id,
@@ -115,14 +117,14 @@ def create_checkpoint(cwd: Path, note: str = "") -> Tuple[bool, str, Optional[Ch
         }
     )
     _save_meta(root, existing[-50:])
-    return True, f"已创建快照 `{info.checkpoint_id}` ({info.commit_hash[:8]})", info
+    return True, t("feat.cp.created", id=info.checkpoint_id, sha=info.commit_hash[:8]), info
 
 
 def list_checkpoints(cwd: Path) -> Tuple[bool, List[CheckpointInfo], str]:
     """List saved checkpoints in newest-first order."""
     root = _repo_root(cwd)
     if root is None:
-        return False, [], "当前目录不是 Git 仓库。"
+        return False, [], t("feat.cp.not_git_list")
     raw = _load_meta(root)
     items = [
         CheckpointInfo(
@@ -142,7 +144,7 @@ def restore_checkpoint(cwd: Path, checkpoint_id: str) -> Tuple[bool, str]:
     """Restore tracked files to the state captured in checkpoint_id."""
     root = _repo_root(cwd)
     if root is None:
-        return False, "当前目录不是 Git 仓库，无法回滚。"
+        return False, t("feat.cp.not_git_restore")
 
     items = _load_meta(root)
     target = None
@@ -152,7 +154,7 @@ def restore_checkpoint(cwd: Path, checkpoint_id: str) -> Tuple[bool, str]:
             target = item
             break
     if target is None:
-        return False, f"未找到快照 `{checkpoint_id}`，请先用 `/checkpoint list` 查看。"
+        return False, t("feat.cp.not_found", id=checkpoint_id)
 
     sha = str(target["commit_hash"])
     is_stash = bool(target.get("is_stash"))
@@ -160,7 +162,7 @@ def restore_checkpoint(cwd: Path, checkpoint_id: str) -> Tuple[bool, str]:
     # Reset tracked files to HEAD first so applying snapshot produces exact state
     rc_rst, _, err_rst = _git(root, ["reset", "--hard", "HEAD"])
     if rc_rst != 0:
-        return False, f"重置工作区失败: {err_rst}"
+        return False, t("feat.cp.reset_failed", err=err_rst)
 
     if is_stash:
         rc_app, _, err_app = _git(root, ["stash", "apply", "--index", sha])
@@ -168,9 +170,9 @@ def restore_checkpoint(cwd: Path, checkpoint_id: str) -> Tuple[bool, str]:
             # Fallback without --index if index conflicts
             rc_app2, _, err_app2 = _git(root, ["stash", "apply", sha])
             if rc_app2 != 0:
-                return False, f"恢复快照差异失败: {err_app2 or err_app}"
+                return False, t("feat.cp.apply_failed", err=err_app2 or err_app)
 
-    return True, f"已回滚到快照 `{target['checkpoint_id']}` ({sha[:8]})"
+    return True, t("feat.cp.restored", id=target["checkpoint_id"], sha=sha[:8])
 
 
 def build_review_prompt(cwd: Path, focus: str = "") -> Tuple[bool, str]:
@@ -179,15 +181,8 @@ def build_review_prompt(cwd: Path, focus: str = "") -> Tuple[bool, str]:
     if not ok:
         return False, git_ctx
     if "no tracked diffs" in git_ctx:
-        return False, "当前工作区没有未提交的跟踪文件改动，无需 /review。"
+        return False, t("feat.review.no_changes")
 
-    focus_line = f"\n重点审查方向: {focus.strip()}\n" if focus.strip() else ""
-    prompt = (
-        "请对下面当前 Git 工作区的未提交改动做一次严谨的代码审查（只分析与给建议，不要直接修改文件）：\n"
-        "1. **严重缺陷 / Bug / 回归风险**（标出具体文件名和问题点）\n"
-        "2. **边界条件、错误处理与安全隐患**\n"
-        "3. **可维护性与测试覆盖建议**\n"
-        "4. **最终结论**：可提交 / 建议修改后再提交\n"
-        f"{focus_line}\n---\n{git_ctx}"
-    )
+    focus_line = t("feat.review.focus_line", focus=focus.strip()) if focus.strip() else ""
+    prompt = t("feat.review.prompt_body", focus_line=focus_line, git_ctx=git_ctx)
     return True, prompt

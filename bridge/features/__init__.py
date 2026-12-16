@@ -4,6 +4,8 @@ Each capability lives in its own focused module so individual features can be
 upgraded, tested, or replaced independently without bloating bridge/cli.py.
 """
 
+from bridge.i18n import t
+
 from .checkpoint import (
     CheckpointInfo,
     build_review_prompt,
@@ -49,17 +51,21 @@ from .updater import (
     start_background_update_check,
 )
 
-V11_SLASH_COMMANDS = [
-    ("/goal", "启动自主长任务闭环 (/goal <目标> [--verify \"命令\"] [--max 12] | status | list | resume)"),
-    ("/plan", "只读规划模式 (/plan <任务> 产出方案 -> /plan run 执行 或 /plan goal 转长任务)"),
-    ("/review", "一键审查当前 Git 未提交改动 (/review [关注重点])"),
-    ("/checkpoint", "Git 安全快照管理 (/checkpoint save [备注] | list | restore <id>)"),
-    ("/init", "扫描当前项目生成 GEMINI.md 持久记忆文件 (/init [--force])"),
-    ("/memory", "查看或开关当前目录 GEMINI.md/AGENTS.md 自动注入 (/memory [on|off])"),
-    ("/commands", "列出当前加载的自定义斜杠命令 (.gemini-bridge/commands/*.md)"),
-    ("/reload", "一键热重载浏览器扩展 (无需打开 edge://extensions)"),
-    ("/update", "检查并安全升级至最新版，保留登录态与配置 (/update [--check])"),
-]
+def get_v11_slash_commands():
+    return [
+        ("/goal", t("cmd.goal")),
+        ("/plan", t("cmd.plan")),
+        ("/review", t("cmd.review")),
+        ("/checkpoint", t("cmd.checkpoint")),
+        ("/init", t("cmd.init")),
+        ("/memory", t("cmd.memory")),
+        ("/commands", t("cmd.commands")),
+        ("/reload", t("cmd.reload")),
+        ("/update", t("cmd.update")),
+    ]
+
+
+V11_SLASH_COMMANDS = get_v11_slash_commands()
 
 __all__ = [
     "APP_VERSION",
@@ -86,6 +92,7 @@ __all__ = [
     "discover_custom_commands",
     "expand_prompt_mentions",
     "find_project_memory",
+    "get_v11_slash_commands",
     "init_project_memory",
     "is_extension_outdated",
     "is_newer_version",

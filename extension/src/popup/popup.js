@@ -1,15 +1,18 @@
 /*
- * Always Allow 自动确认 —— 弹窗逻辑
+ * Always Allow Auto-Confirm — Popup logic
  */
 (function () {
   'use strict';
 
   const Config = globalThis.AAConfig;
+  const I18n = globalThis.GWBI18n;
+  const t = function (key, vars) { return I18n.t(key, vars); };
 
   const $ = function (id) { return document.getElementById(id); };
   const el = {
     dot: $('dot'),
     enabled: $('enabled'),
+    langSelect: $('langSelect'),
     pageState: $('pageState'),
     ruleName: $('ruleName'),
     pageClicks: $('pageClicks'),
@@ -54,28 +57,30 @@
     el.scanNow.disabled = !inScope;
 
     if (!enabled) {
-      el.pageState.textContent = '已停用';
-      el.ruleName.textContent = '按 Alt+Shift+A 可快速启用';
+      el.pageState.textContent = t('popup.stateDisabled');
+      el.ruleName.textContent = t('popup.ruleDisabledHint');
       return;
     }
     if (!inScope) {
-      el.pageState.textContent = '未授权页面';
-      el.ruleName.textContent = '已自动隔离 · 可在设置中新增规则并授权';
+      el.pageState.textContent = t('popup.stateUnauthorized');
+      el.ruleName.textContent = t('popup.ruleUnauthorizedHint');
       el.pageClicks.textContent = '0';
       return;
     }
     if (!injected) {
-      el.pageState.textContent = '未注入脚本';
-      el.ruleName.textContent = '点击「立即扫描」补注入';
+      el.pageState.textContent = t('popup.stateNotInjected');
+      el.ruleName.textContent = t('popup.ruleNotInjectedHint');
       return;
     }
     if (status && status.matched) {
-      el.pageState.textContent = isDry ? '试运行监控中' : (status.active ? '监控中' : '已暂停');
+      el.pageState.textContent = isDry
+        ? t('popup.stateDryRunMonitoring')
+        : (status.active ? t('popup.stateMonitoring') : t('popup.statePaused'));
       el.ruleName.textContent = status.ruleName || status.ruleId || '—';
       el.pageClicks.textContent = String((status.stats && status.stats.clicks) || 0);
     } else {
-      el.pageState.textContent = '未命中规则';
-      el.ruleName.textContent = '当前页面未匹配任何启用规则';
+      el.pageState.textContent = t('popup.stateNoMatch');
+      el.ruleName.textContent = t('popup.ruleNoMatchHint');
     }
   }
 
@@ -110,7 +115,10 @@
 
     const stats = await Config.loadStats();
     const todayClicks = stats.day === Config.localDayKey() ? (stats.todayClicks || 0) : 0;
-    el.statsLine.textContent = '今日 ' + todayClicks + ' · 累计 ' + (stats.totalClicks || 0);
+    el.statsLine.textContent = t('popup.statsLine', {
+      today: todayClicks,
+      total: stats.totalClicks || 0
+    });
 
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     currentTab = tabs && tabs[0] ? tabs[0] : null;
@@ -123,7 +131,9 @@
     paintStatus(status && status.status, !!status, true);
     if (status && status.status && status.status.lastEvent) {
       const ev = status.status.lastEvent;
-      if (ev.kind === 'click') flashHint('已点击：' + (ev.detail && ev.detail.text ? ev.detail.text : ''), 3000);
+      if (ev.kind === 'click') {
+        flashHint(t('popup.hintClicked', { text: (ev.detail && ev.detail.text) ? ev.detail.text : '' }), 3000);
+      }
     }
   }
 
@@ -138,13 +148,21 @@
     setTimeout(refresh, 80);
   }
 
+  if (el.langSelect) {
+    el.langSelect.addEventListener('change', async function () {
+      await I18n.saveLanguage(el.langSelect.value);
+      I18n.applyI18n();
+      refresh();
+    });
+  }
+
   el.enabled.addEventListener('change', function () {
     patch({ enabled: el.enabled.checked });
   });
 
   el.dryRun.addEventListener('change', function () {
     patch({ dryRun: el.dryRun.checked }).then(function () {
-      flashHint(el.dryRun.checked ? '已开启试运行' : '已恢复真实点击');
+      flashHint(t(el.dryRun.checked ? 'popup.hintDryRunOn' : 'popup.hintDryRunOff'));
     });
   });
 
@@ -156,20 +174,21 @@
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     currentTab = tabs && tabs[0] ? tabs[0] : currentTab;
     if (!isAllowedTab(currentTab)) {
-      flashHint('当前页面未授权，请先在设置中授权站点');
+      flashHint(t('popup.hintUnauthorized'));
       return;
     }
     try {
       const ready = await ensureInjected(currentTab);
       if (!ready) {
-        flashHint('该页面无法扫描');
+        flashHint(t('popup.hintCannotScan'));
         return;
       }
       const res = await chrome.tabs.sendMessage(currentTab.id, { type: 'AA_SCAN_NOW' });
-      flashHint('已扫描 · 点击 ' + ((res && res.status && res.status.stats.clicks) || 0) + ' 次');
+      const clicks = (res && res.status && res.status.stats.clicks) || 0;
+      flashHint(t('popup.hintScanned', { clicks: clicks }));
       setTimeout(refresh, 300);
     } catch (e) {
-      flashHint('该页面无法扫描');
+      flashHint(t('popup.hintCannotScan'));
     }
   });
 
@@ -178,5 +197,10 @@
     window.close();
   });
 
-  refresh();
+  (async function init() {
+    const lang = await I18n.loadLanguage();
+    if (el.langSelect) el.langSelect.value = lang;
+    I18n.applyI18n();
+    refresh();
+  })();
 })();

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Always Allow 自动确认</title>
+  <title data-i18n="popup.title">Always Allow Auto-Confirm</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
@@ -21,31 +21,37 @@
           <span class="ver">v1.3.0</span>
         </div>
       </div>
-      <label class="switch" title="总开关（Alt+Shift+A）">
-        <input type="checkbox" id="enabled" />
-        <span class="slider"></span>
-      </label>
+      <div class="hd-actions">
+        <select id="langSelect" class="lang-select" aria-label="Language" data-i18n-title="popup.langLabel" title="Language">
+          <option value="en">EN</option>
+          <option value="zh">中文</option>
+        </select>
+        <label class="switch" data-i18n-title="popup.masterSwitchTitle" title="Master switch (Alt+Shift+A)">
+          <input type="checkbox" id="enabled" />
+          <span class="slider"></span>
+        </label>
+      </div>
     </header>
 
     <section class="status-panel" id="statusPanel">
       <div class="status-main">
         <div class="status-head">
           <span class="dot" id="dot"></span>
-          <span class="status-label" id="pageState">检测中…</span>
+          <span class="status-label" id="pageState" data-i18n="popup.detecting">Checking…</span>
         </div>
         <div class="status-sub" id="ruleName">—</div>
       </div>
-      <div class="status-metric" title="本页自动点击次数">
+      <div class="status-metric" data-i18n-title="popup.pageClicksTitle" title="Auto-clicks on this page">
         <span class="metric-val" id="pageClicks">0</span>
-        <span class="metric-key">本页</span>
+        <span class="metric-key" data-i18n="popup.pageMetric">This page</span>
       </div>
     </section>
 
     <section class="controls">
       <label class="toggle-row">
         <span class="toggle-copy">
-          <span class="toggle-title">试运行模式</span>
-          <span class="toggle-desc">仅检测与记录，不触发点击</span>
+          <span class="toggle-title" data-i18n="popup.dryRunTitle">Dry-run mode</span>
+          <span class="toggle-desc" data-i18n="popup.dryRunDesc">Detect and log only, do not click</span>
         </span>
         <span class="switch sm">
           <input type="checkbox" id="dryRun" />
@@ -54,8 +60,8 @@
       </label>
       <label class="toggle-row">
         <span class="toggle-copy">
-          <span class="toggle-title">调试日志</span>
-          <span class="toggle-desc">在页面控制台输出诊断信息</span>
+          <span class="toggle-title" data-i18n="popup.debugTitle">Debug logs</span>
+          <span class="toggle-desc" data-i18n="popup.debugDesc">Output diagnostics in page console</span>
         </span>
         <span class="switch sm">
           <input type="checkbox" id="debug" />
@@ -73,24 +79,25 @@
           <path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
           <line x1="7" y1="12" x2="17" y2="12"/>
         </svg>
-        <span>立即扫描</span>
+        <span data-i18n="popup.scanNow">Scan Now</span>
       </button>
       <button id="openOptions" class="btn secondary">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
-        <span>设置</span>
+        <span data-i18n="popup.settings">Settings</span>
       </button>
     </div>
 
     <footer class="ft">
-      <span id="statsLine" class="stats">今日 0 · 累计 0</span>
+      <span id="statsLine" class="stats">Today 0 · Total 0</span>
       <span id="hint" class="hint" data-default="Alt+Shift+A">Alt+Shift+A</span>
     </footer>
   </div>
 
   <script src="../shared/config.js"></script>
+  <script src="../shared/i18n.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
