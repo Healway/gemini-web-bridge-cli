@@ -89,7 +89,7 @@ def test_i18n_module_api_and_locales():
     assert data["enStats"] == "Today 3 · Total 10"
     assert data["zhScan"] == "立即扫描"
     assert data["frScan"] == "Analyser"
-    assert data["frFallbackEn"] == "Settings"
+    assert data["frFallbackEn"] == "设置"
     assert data["missingKey"] == "nonexistent.key"
 
 
@@ -105,11 +105,11 @@ def test_html_pages_load_shared_i18n_and_default_english():
     assert 'id="langSelect"' in options_text
 
 
-def test_companion_web_ui_defaults_to_english():
+def test_companion_web_ui_defaults_to_zh_with_en_toggle():
     bridge_html = BRIDGE_HTML.read_text(encoding="utf-8")
     assert '<html lang="en">' in bridge_html
     assert "<title>Gemini Web Bridge</title>" in bridge_html
 
     bridge_js = BRIDGE_JS.read_text(encoding="utf-8")
-    assert "let lang = localStorage.getItem('gwb_lang') || 'en';" in bridge_js
-    assert "if (!I18N[lang]) lang = 'en';" in bridge_js
+    assert "let lang = localStorage.getItem('gwb_lang') || 'zh';" in bridge_js
+    assert "if (!I18N[lang]) lang = 'zh';" in bridge_js

@@ -9,7 +9,7 @@
   'use strict';
 
   const STORAGE_KEY = 'gwb_ext_lang';
-  const DEFAULT_LANG = 'en';
+  const DEFAULT_LANG = 'zh';
 
   const LOCALES = {
     en: {

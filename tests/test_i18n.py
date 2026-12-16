@@ -30,17 +30,17 @@ def _clean_i18n_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     LOCALES.pop("es", None)
 
 
-def test_default_language_is_english() -> None:
-    assert get_language() == "en"
-    assert "Stop" in t("cmd.exit") or "Exit" in t("cmd.exit")
-    assert t("cli.status.connected") == "● Web Bridge"
-
-
-def test_set_language_zh_and_unknown_fallback() -> None:
-    assert set_language("zh") == "zh"
+def test_default_language_is_zh() -> None:
     assert get_language() == "zh"
     assert t("cli.status.connected") == "● 网页桥"
     assert "退出 CLI" in t("cmd.exit")
+
+
+def test_set_language_en_and_unknown_fallback() -> None:
+    assert set_language("en") == "en"
+    assert get_language() == "en"
+    assert t("cli.status.connected") == "● Web Bridge"
+    assert "Stop" in t("cmd.exit") or "Exit" in t("cmd.exit")
 
     # Unknown language falls back to "en"
     assert set_language("xx_unknown") == "en"

@@ -5,7 +5,7 @@ Language resolution priority:
   2. Explicit active session language set via ``set_language(...)``
   3. ``config["ui"]["language"]`` from the passed ``config`` dict
   4. ``ui.language`` from ``config.json`` in the project root
-  5. ``"en"`` (default)
+  5. ``"zh"`` (default)
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def get_language(config: Optional[Dict[str, Any]] = None) -> str:
     if file_lang and file_lang in LOCALES:
         return file_lang
 
-    return "en"
+    return "zh"
 
 
 def set_language(lang: str) -> str:
