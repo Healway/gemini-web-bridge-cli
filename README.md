@@ -23,7 +23,7 @@
 > **One-Sentence AI Agent Deployment (Policy-Friendly)** — Paste this into Claude Code, Codex, Cursor, or Antigravity to clone, install dependencies, create your Desktop shortcut, and verify `pytest`:
 
 ```text
-Clone the open-source repo https://github.com/Krittof/gemini-web-bridge-cli.git into a local folder of my choice, inspect the installer script (Install.ps1 on Windows, or install.sh on macOS) and requirements.txt first, then run .\Install.ps1 -CreateDesktopShortcut (Windows) or ./install.sh --create-desktop-shortcut (macOS) to set up the local venv and Desktop shortcut, and verify pytest passes. When done, just print the 3-step guide for what I should do after launching the Gemini-Web-CLI Desktop shortcut (do not launch a browser, sign into Google, or touch browser extensions — I will do that manually).
+Clone the open-source repo https://github.com/Krittof/gemini-web-bridge-cli.git into a local folder of my choice, inspect the installer script (Install.ps1 on Windows, or install.sh on macOS/Linux) and requirements.txt first, then run .\Install.ps1 -CreateDesktopShortcut (Windows) or ./install.sh --create-desktop-shortcut (macOS/Linux) to set up the local venv and Desktop shortcut, and verify pytest passes. When done, just print the 3-step guide for what I should do after launching the Gemini-Web-CLI Desktop shortcut (do not launch a browser, sign into Google, or touch browser extensions — I will do that manually).
 ```
 
 **Or install directly in Terminal / PowerShell (no AI agent needed):**
@@ -31,7 +31,7 @@ Clone the open-source repo https://github.com/Krittof/gemini-web-bridge-cli.git 
 ```powershell
 git clone https://github.com/Krittof/gemini-web-bridge-cli.git; cd gemini-web-bridge-cli; powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -CreateDesktopShortcut
 ```
-- **macOS (Terminal)**:
+- **macOS & Linux (Terminal)**:
 ```bash
 git clone https://github.com/Krittof/gemini-web-bridge-cli.git && cd gemini-web-bridge-cli && ./install.sh --create-desktop-shortcut
 ```
@@ -42,10 +42,10 @@ Then simply **double-click `Gemini-Web-CLI`** on your Desktop to launch.
 ## One-Click Upgrade for Existing Users (Preserves Login & Config)
 
 > [!NOTE]
-> **One-Sentence AI Agent Upgrade (Windows & macOS)** — Safely stops old processes, pulls latest `main`, syncs dependencies, and verifies `pytest` without touching `profiles/`, `config.json`, or `secrets.json`:
+> **One-Sentence AI Agent Upgrade (Windows, macOS & Linux)** — Safely stops old processes, pulls latest `main`, syncs dependencies, and verifies `pytest` without touching `profiles/`, `config.json`, or `secrets.json`:
 
 ```text
-Upgrade my existing local gemini-web-bridge-cli folder to the latest version without touching profiles/, config.json, or secrets.json: on Windows run .\Update.ps1 (or .\scripts\Stop-All.ps1 then git pull --ff-only origin main and .\venv\Scripts\pip.exe install -r requirements.txt); on macOS run ./scripts/mac/update.sh (or ./scripts/mac/stop-all.sh then git pull --ff-only origin main and ./venv/bin/pip install -r requirements.txt). Then verify pytest passes and remind me to run /reload inside the CLI if extension files changed (do not open a browser or sign into Google).
+Upgrade my existing local gemini-web-bridge-cli folder to the latest version without touching profiles/, config.json, or secrets.json: on Windows run .\Update.ps1 (or .\scripts\Stop-All.ps1 then git pull --ff-only origin main and .\venv\Scripts\pip.exe install -r requirements.txt); on macOS run ./scripts/mac/update.sh; on Linux run ./scripts/linux/update.sh (or ./scripts/linux/stop-all.sh then git pull --ff-only origin main and ./venv/bin/pip install -r requirements.txt). Then verify pytest passes and remind me to run /reload inside the CLI if extension files changed (do not open a browser or sign into Google).
 ```
 
 **Or upgrade directly in Terminal / PowerShell (inside the project folder):**
@@ -58,6 +58,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Stop-All.ps1; git 
 - **macOS (Terminal)**:
 ```bash
 ./scripts/mac/update.sh
+```
+- **Linux (Terminal)**:
+```bash
+./scripts/linux/update.sh
 ```
 *Note: Starting in v1.3.0, CLI & `/ui` perform a lightweight, 24h-cached, read-only GitHub Releases check (disable anytime via `"check_updates": false` in `config.json` or `GWB_NO_UPDATE_CHECK=1`). When the browser extension needs a reload, simply run **`/reload`** inside the CLI (or click the reload button in `/ui`) — no need to open `edge://extensions`!*
 
@@ -107,9 +111,9 @@ Opened only when you type `/ui` in the CLI — manage multiple Google accounts, 
 ## Beginner Step-by-Step Guide
 
 ### Prerequisites
-- **Windows 10/11** (PowerShell 5.1+) or **macOS** (Apple Silicon / Intel, `bash`/`zsh`)
+- **Windows 10/11** (PowerShell 5.1+), **macOS** (Apple Silicon / Intel, `bash`/`zsh`), or **Linux** (`bash`)
 - **Python 3.10+** (tested on Python 3.12+)
-- **Microsoft Edge** (recommended) or **Google Chrome**
+- **Microsoft Edge** (recommended), **Google Chrome / Chromium / Brave**, or **Firefox 128+** (via `manifest.firefox.json`)
 
 ### Step 1: Install (1 Command)
 
@@ -121,20 +125,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -CreateDesktop
 ```
 This creates a local `venv`, installs dependencies from `requirements.txt`, copies `config.example.json` → `config.json`, and places a launcher shortcut on your Desktop.
 
-**macOS (Terminal):**
+**macOS & Linux (Terminal):**
 ```bash
 git clone https://github.com/Krittof/gemini-web-bridge-cli.git gemini-web-bridge-cli
 cd gemini-web-bridge-cli
 ./install.sh --create-desktop-shortcut
 ```
-This sets up `venv/`, clears Gatekeeper quarantine flags on the launchers, and optionally creates a `Gemini-Web-CLI.command` launcher on your Desktop. Launch via `./scripts/mac/launch-all.sh` or double-click **`启动-Gemini网页CLI.command`** in Finder (and **`停止全部.command`** to stop all background processes).
+- **macOS**: Sets up `venv/`, clears Gatekeeper quarantine flags, and optionally creates `Gemini-Web-CLI.command` on your Desktop. Launch via `./scripts/mac/launch-all.sh` or double-click **`启动-Gemini网页CLI.command`** in Finder (and **`停止全部.command`** to stop all background processes).
+- **Linux**: Sets up `venv/`, `config.json`, and optionally creates `~/Desktop/Gemini-Web-CLI.desktop`. Launch via `./scripts/linux/launch-all.sh` (auto-detects Chrome, Chromium, Edge, or Brave; pass `--browser firefox` for Firefox).
 
 ### Step 2: One-Time Login & Extension Setup
 1. **Windows**: Double-click **`一键启动-Gemini网页CLI.cmd`** (or your Desktop shortcut `Gemini-Web-CLI.lnk`).
    **macOS**: Run **`./scripts/mac/launch-all.sh`** or double-click **`启动-Gemini网页CLI.command`** in Finder.
-2. Inside the CLI, type **`/browser`** and press `Enter` — the dedicated Edge/Chrome window appears on screen.
+   **Linux**: Run **`./scripts/linux/launch-all.sh`** (or **`./scripts/linux/launch-all.sh --browser firefox`** for guided Firefox setup).
+2. Inside the CLI, type **`/browser`** and press `Enter` — the dedicated browser window appears on screen (on Linux, window show/hide requires X11 with `xdotool`/`wmctrl`; on Wayland, keep the window minimized or on another workspace).
 3. Sign into your Google account at `https://gemini.google.com/app`.
-4. Open a new tab to **`edge://extensions`** (or `chrome://extensions`), turn on **Developer Mode**, click **Load unpacked**, and select the bundled **`extension`** folder inside this repository. *(Already bundles both the Gemini Web bridge and `Always Allow` auto-confirmation into one extension — one-time only, persists permanently across restarts. Note: Chrome 137+ ignores `--load-extension`, so manual one-time loading in `chrome://extensions` is required when using Chrome.)*
+4. Open a new tab to **`edge://extensions`** (or `chrome://extensions`), turn on **Developer Mode**, click **Load unpacked**, and select the bundled **`extension`** folder inside this repository. *(For Firefox, `launch-all.sh --browser firefox` builds `extension-firefox/` automatically and opens `about:debugging#/runtime/this-firefox` so you can load `extension-firefox/manifest.json`.)*
 5. Back in the CLI, type **`/browser`** again to hide the browser silently into the background.
    - **macOS Permissions & Behavior**: On macOS, `/browser` show/hide uses AppleScript (`System Events`) matched strictly by the isolated browser PID (note: hiding hides the window while the Dock icon remains visible per macOS behavior). If prompted, grant **Accessibility** and **Automation (System Events)** permissions to your terminal app (`Terminal` / `iTerm2`) or Python in **System Settings → Privacy & Security**.
    - **macOS Terminal Hotkeys & Drag-and-Drop**: Use `Ctrl+O` (or `Fn+F2`) to cycle trace visibility, `Option+Enter` / `Esc+Enter` / `Ctrl+J` for multi-line input, and drag files/images directly from Finder after `@img:` or `@file:` (escaped spaces like `\ ` are parsed automatically).
@@ -189,6 +195,7 @@ Want Gemini Web to read/edit files and run commands on your PC like a full codin
 | **`F2`** | Hotkey | Cycle Thinking trace display mode (`Collapsed rolling` → `Hidden` → `Always expanded`) |
 | **`Ctrl+C`** | Hotkey | Immediately abort active generation (clicks Gemini Web's real **Stop** button & unlocks bridge) |
 | **`Alt+Enter`** | Hotkey | Insert a newline inside a multi-line prompt |
+| **`/lang`** | Language | View or switch CLI language live (`/lang en` \| `/lang zh`; or set `GWB_LANG=en` / `"ui": {"language": "en"}` in `config.json`). Modular locale packs live in `bridge/i18n/` and `extension/src/shared/i18n.js`. |
 | **`/exit`** / Window **`X`** | Lifecycle | Exit CLI and automatically shut down both the bridge daemon and dedicated browser |
 
 ---
@@ -218,7 +225,8 @@ flowchart LR
 | Browser | Status | Notes |
 | --- | --- | --- |
 | **Microsoft Edge** | **Recommended (Default)** | Works smoothly with `-Browser auto` / `-Browser edge`; full Win32 `WS_EX_TOOLWINDOW` off-screen hiding (invisible on desktop & Taskbar, zero background throttling). |
-| **Google Chrome** | **Supported** | Chrome **137+** ignores `--load-extension`. Launch with `-Browser chrome`, run `/browser`, open `chrome://extensions` → **Developer Mode** → **Load unpacked** → `<repo>/extension` once. Chrome persists it permanently inside `profiles/<id>/`. |
+| **Google Chrome / Chromium / Brave** | **Supported** | Chrome **137+** ignores `--load-extension`. Launch with `-Browser chrome` (or `--browser chrome` on Linux/macOS), open `chrome://extensions` → **Developer Mode** → **Load unpacked** → `<repo>/extension` once. Persists permanently inside `profiles/<id>/`. |
+| **Mozilla Firefox (128+)** | **Supported (Linux)** | Run `./scripts/linux/launch-all.sh --browser firefox` (auto-builds `extension-firefox/` via `scripts/build-firefox-ext.sh`). Standard Firefox loads `extension-firefox/manifest.json` temporarily via `about:debugging`; Firefox Developer Edition / Nightly with `xpinstall.signatures.required = false` persists `extension-firefox.zip` permanently via `about:addons`. |
 
 ---
 

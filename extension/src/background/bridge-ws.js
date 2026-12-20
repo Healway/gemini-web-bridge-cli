@@ -802,6 +802,7 @@
     const url = cfg.wsUrl + sep + 'token=' + encodeURIComponent(cfg.token) + '&profileId=' + encodeURIComponent(cfg.profileId || 'default');
 
     try {
+      log('Connecting to local bridge:', cfg.wsUrl, 'profile=', cfg.profileId);
       const sock = new WebSocket(url);
       ws = sock;
 
@@ -824,14 +825,16 @@
         handleBridgeCommand(msg);
       };
 
-      sock.onerror = function () {
+      sock.onerror = function (evt) {
         connecting = false;
+        warn('WebSocket error while connecting to', cfg.wsUrl, evt && evt.message ? evt.message : '');
       };
 
-      sock.onclose = function () {
+      sock.onclose = function (evt) {
         connecting = false;
         wsConnected = false;
         stopHeartbeat();
+        warn('WebSocket closed:', evt && evt.code, evt && evt.reason ? evt.reason : '');
         if (ws === sock) ws = null;
         scheduleReconnect();
       };

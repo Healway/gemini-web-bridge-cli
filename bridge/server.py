@@ -40,6 +40,7 @@ from bridge.features.updater import (
     is_extension_outdated,
     read_cached_update_status,
 )
+from bridge.i18n import get_language, t
 from bridge.protocols.openai_chat import (
     build_openai_chat_completion,
     build_openai_models_response,
@@ -1527,26 +1528,27 @@ async def stream_turn_chunks(
     # 3.6) /history (aliases /chats, /resume) — list or switch to a historical Gemini Web conversation
     if directive.command == "history":
         target_chat = directive.arg.strip()
+        lang = get_language(state.config)
         if not target_chat:
             try:
                 resp = await state.send_ext_request(ext, {"type": "LIST_CONVERSATIONS"}, timeout_s=15.0)
                 items = resp.get("items") or []
                 if not items:
                     yield build_gemini_chunk(
-                        "未在左侧边栏找到历史会话（请确认已登录 `https://gemini.google.com/app` 且至少有一条历史对话）。",
+                        t("srv.history.empty", lang=lang),
                         finish_reason="STOP",
                         model_version=model_alias,
                     )
                     return
-                lines = ["**Gemini 网页端最近历史会话：**\n"]
+                lines = [t("srv.history.list_header", lang=lang)]
                 for idx, it in enumerate(items, start=1):
-                    mark = " *(当前)*" if it.get("active") else ""
+                    mark = t("srv.history.current_mark", lang=lang) if it.get("active") else ""
                     title = str(it.get("title") or it.get("id") or "Untitled")
                     lines.append(f"{idx}. **{title}**{mark}")
-                lines.append("\n输入 `/history <序号>`（例如 `/history 2`）或 `/resume <关键词>` 即可切换并续接该历史会话。")
+                lines.append(t("srv.history.list_footer", lang=lang))
                 yield build_gemini_chunk("\n".join(lines), finish_reason="STOP", model_version=model_alias)
             except Exception as exc:
-                yield build_gemini_chunk(f"获取历史会话列表失败: `{exc}`", finish_reason="STOP", model_version=model_alias)
+                yield build_gemini_chunk(t("srv.history.list_err", lang=lang, exc=exc), finish_reason="STOP", model_version=model_alias)
             return
         else:
             try:
@@ -1562,18 +1564,18 @@ async def stream_turn_chunks(
                         ext.url = str(item["url"])
                     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                     yield build_gemini_chunk(
-                        f"已切换到历史会话：**{item.get('title') or target_chat}**\n\n接下来直接输入消息即可在该历史会话中继续对话。",
+                        t("srv.history.switched", lang=lang, title=item.get("title") or target_chat),
                         finish_reason="STOP",
                         model_version=model_alias,
                     )
                 else:
                     yield build_gemini_chunk(
-                        f"切换历史会话失败：{resp.get('error') or '未找到匹配会话'}",
+                        t("srv.history.switch_err", lang=lang, err=resp.get("error") or t("srv.history.not_found", lang=lang)),
                         finish_reason="STOP",
                         model_version=model_alias,
                     )
             except Exception as exc:
-                yield build_gemini_chunk(f"切换历史会话失败: `{exc}`", finish_reason="STOP", model_version=model_alias)
+                yield build_gemini_chunk(t("srv.history.switch_err", lang=lang, err=exc), finish_reason="STOP", model_version=model_alias)
             return
 
     # Serialize actual chat mutations / generations with turn_lock
@@ -2289,7 +2291,7 @@ async def api_reload_extension() -> JSONResponse:
                 "reconnected": False,
                 "old_version": old_version,
                 "new_version": "",
-                "error": f"扩展重载请求失败或超时: {exc}（可手动在 edge://extensions 点击刷新）",
+                "error": t("srv.ext.reload_timeout", lang=get_language(state.config), exc=exc),
             }
         )
     if not resp.get("ok"):
@@ -2332,7 +2334,7 @@ async def api_reload_extension() -> JSONResponse:
             "reconnected": False,
             "old_version": old_version,
             "new_version": "",
-            "error": "已触发扩展重载，但 10 秒内尚未检测到重连；请稍等数秒或检查扩展页。",
+            "error": t("srv.ext.reload_wait", lang=get_language(state.config)),
         }
     )
 
@@ -2579,12 +2581,13 @@ def _find_macos_browser_pids(profile_dir: str) -> List[int]:
 def _control_macos_browser_visibility(profile_dir: str, action: str) -> Dict[str, Any]:
     """Hide/show/toggle dedicated Gemini browser windows on macOS via AppleScript (System Events)."""
     pids = _find_macos_browser_pids(profile_dir)
+    lang = get_language(state.config)
     if not pids:
         return {
             "ok": False,
             "windows": 0,
             "hidden": False,
-            "error": "未找到当前账号对应的专用 Gemini 浏览器进程。(No matching Gemini browser process found.)",
+            "error": t("srv.browser.no_proc", lang=lang),
         }
 
     pid_list_as = ", ".join(str(p) for p in pids)
@@ -2646,22 +2649,14 @@ return "PROCS=" & matchedProcs & ";COUNT=" & winCount & ";HIDDEN=" & hiddenNow
                 "ok": False,
                 "windows": 0,
                 "hidden": False,
-                "error": (
-                    "macOS 辅助功能权限未授权：请在「系统设置 -> 隐私与安全性 -> 辅助功能」"
-                    "中勾选当前终端（Terminal / iTerm2）或 Python 后重试。"
-                    " (macOS Accessibility permission required in System Settings -> Privacy & Security -> Accessibility.)"
-                ),
+                "error": t("srv.browser.mac_accessibility", lang=lang),
             }
         if any(tok in low_err for tok in ("-1743", "not authorized to send apple events", "not permitted")):
             return {
                 "ok": False,
                 "windows": 0,
                 "hidden": False,
-                "error": (
-                    "macOS 自动化权限未授权：请在「系统设置 -> 隐私与安全性 -> 自动化」"
-                    "中允许当前终端（Terminal / iTerm2）或 Python 控制 System Events 后重试。"
-                    " (macOS Automation permission required for System Events in System Settings -> Privacy & Security -> Automation.)"
-                ),
+                "error": t("srv.browser.mac_automation", lang=lang),
             }
         return {
             "ok": False,
@@ -2683,14 +2678,14 @@ return "PROCS=" & matchedProcs & ";COUNT=" & winCount & ";HIDDEN=" & hiddenNow
             "ok": False,
             "windows": 0,
             "hidden": False,
-            "error": "未在 System Events 中找到对应的专用浏览器图形进程。(No controllable GUI browser process found.)",
+            "error": t("srv.browser.mac_no_gui", lang=lang),
         }
     if win_count == 0:
         return {
             "ok": False,
             "windows": 0,
             "hidden": hidden,
-            "error": "专用浏览器进程正在运行，但当前没有可控制的可见窗口（可能仍在启动中或已关闭全部窗口）。(Browser process is running, but no controllable window was found.)",
+            "error": t("srv.browser.mac_no_window", lang=lang),
         }
     return {
         "ok": True,

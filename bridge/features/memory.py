@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from bridge.i18n import t
+
 MEMORY_FILENAMES: Tuple[str, ...] = ("GEMINI.md", "AGENTS.md")
 DEFAULT_MAX_MEMORY_BYTES = 16_000
 
@@ -91,7 +93,7 @@ def init_project_memory(cwd: Path, force: bool = False) -> Tuple[bool, Path, str
     """Generate a starter GEMINI.md in cwd based on lightweight workspace inspection."""
     target = cwd / "GEMINI.md"
     if target.exists() and not force:
-        return False, target, f"{target.name} 已存在，如需覆盖请使用 `/init --force`"
+        return False, target, t("feat.memory.exists", name=target.name)
 
     skip = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
     entries: List[str] = []
@@ -124,4 +126,4 @@ def init_project_memory(cwd: Path, force: bool = False) -> Tuple[bool, Path, str
         "- Update documentation when adding user-facing commands or flags.\n"
     )
     target.write_text(content, encoding="utf-8")
-    return True, target, f"已生成项目记忆文件: {target}"
+    return True, target, t("feat.memory.generated", path=target)

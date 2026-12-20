@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from bridge.i18n import t
+
 from .checkpoint import create_checkpoint
 
 DONE_MARKER = "[GOAL_DONE]"
@@ -323,9 +325,9 @@ def run_goal_loop(
         ok_cp, msg_cp, info = create_checkpoint(cwd, note=f"pre-goal: {state.objective[:60]}")
         if ok_cp and info is not None:
             state.checkpoint_id = info.checkpoint_id
-            log(f"[#22c55e]安全快照:[/] {msg_cp}")
+            log(t("feat.goal.checkpoint_ok", msg=msg_cp))
         else:
-            log(f"[#64748b]跳过安全快照: {msg_cp}[/]")
+            log(t("feat.goal.checkpoint_skip", msg=msg_cp))
 
     save_goal_state(goals_dir, state)
 
@@ -338,11 +340,13 @@ def run_goal_loop(
             rem_pct = max(0.0, 100.0 - float(cur_pct))
             if rem_pct <= state.config.min_quota_pct:
                 state.status = "paused"
-                state.stop_reason = (
-                    f"官方网页剩余配额 ({rem_pct:.0f}%) <= 保护阈值 ({state.config.min_quota_pct}%)，已自动暂停。"
+                state.stop_reason = t(
+                    "feat.goal.quota_pause_reason",
+                    rem_pct=f"{rem_pct:.0f}",
+                    min_pct=state.config.min_quota_pct,
                 )
                 save_goal_state(goals_dir, state)
-                log(f"[bold #eab308]{state.stop_reason}[/] 可稍后使用 `/goal resume {state.goal_id}` 续跑。")
+                log(t("feat.goal.quota_pause_log", reason=state.stop_reason, goal_id=state.goal_id))
                 return state
 
         sess = st.get("session") or {}
@@ -351,19 +355,19 @@ def run_goal_loop(
         ctx_pct = (est_tok / hard_tok) * 100.0
         guard_level = str(sess.get("guard_level") or "ok")
         if state.current_turn > 0 and (guard_level == "hard" or ctx_pct >= state.config.auto_handoff_pct):
-            log(f"[#eab308]上下文占用 {ctx_pct:.0f}%，正在自动触发 /handoff 滚存新会话...[/]")
+            log(t("feat.goal.auto_handoff_start", ctx_pct=f"{ctx_pct:.0f}"))
             ok_ho, msg_ho = trigger_handoff()
             if ok_ho:
                 state.handoff_count += 1
-                log(f"[#22c55e]自动 Handoff 完成 (#{state.handoff_count}):[/] {msg_ho}")
+                log(t("feat.goal.auto_handoff_ok", count=state.handoff_count, msg=msg_ho))
             else:
-                log(f"[#eab308]自动 Handoff 未成功 ({msg_ho})，继续当前会话。[/]")
+                log(t("feat.goal.auto_handoff_fail", msg=msg_ho))
 
         # 2. Check mid-flight STEERING.md
         steering_note, new_mtime = _read_steering_update(cwd, state.last_steering_mtime)
         state.last_steering_mtime = new_mtime
         if steering_note:
-            log("[#60a5fa]检测到 STEERING.md 更新，已注入本轮指令。[/]")
+            log(t("feat.goal.steering_injected"))
 
         # 3. Build & execute turn
         prompt = _build_turn_prompt(state, steering_note)
@@ -376,9 +380,9 @@ def run_goal_loop(
         # User interrupted with Ctrl+C
         if rc == 130:
             state.status = "paused"
-            state.stop_reason = "用户通过 Ctrl+C 暂停了长任务。"
+            state.stop_reason = t("feat.goal.ctrl_c_reason")
             save_goal_state(goals_dir, state)
-            log(f"[#eab308]已暂停并保存进度。随时使用 `/goal resume {state.goal_id}` 续跑。[/]")
+            log(t("feat.goal.ctrl_c_log", goal_id=state.goal_id))
             return state
 
         state.current_turn = turn_no
@@ -397,7 +401,7 @@ def run_goal_loop(
             save_goal_state(goals_dir, state)
             if state.consecutive_errors >= state.config.max_consecutive_errors:
                 state.status = "failed"
-                state.stop_reason = f"连续失败 {state.consecutive_errors} 次，已触发熔断停止。"
+                state.stop_reason = t("feat.goal.consecutive_err_reason", count=state.consecutive_errors)
                 save_goal_state(goals_dir, state)
                 log(f"[bold #ef4444]{state.stop_reason}[/]")
                 return state
@@ -405,28 +409,28 @@ def run_goal_loop(
             state.consecutive_errors = 0
             m_blocked = BLOCKED_RE.search(answer or "")
             if m_blocked:
-                reason = (m_blocked.group(1) or "模型请求人工介入").strip()
+                reason = (m_blocked.group(1) or t("feat.goal.blocked_default")).strip()
                 rec.marker = "GOAL_BLOCKED"
                 state.history.append(rec)
                 state.status = "paused"
-                state.stop_reason = f"模型报告阻塞: {reason}"
+                state.stop_reason = t("feat.goal.blocked_reason", reason=reason)
                 save_goal_state(goals_dir, state)
-                log(f"[bold #eab308]Goal 已暂停（需人工介入）:[/] {reason}")
+                log(t("feat.goal.blocked_log", reason=reason))
                 return state
 
             if DONE_MARKER in (answer or ""):
                 rec.marker = "GOAL_DONE"
                 if state.config.verify_cmd:
-                    log(f"[#60a5fa]模型声明完成，正在运行本地验收命令:[/] `{state.config.verify_cmd}`")
+                    log(t("feat.goal.verifying", cmd=state.config.verify_cmd))
                     v_rc, v_out = verify_runner(state.config.verify_cmd, cwd, state.config.verify_timeout_s)
                     rec.verify_rc = v_rc
                     rec.verify_summary = v_out[:400]
                     state.history.append(rec)
                     if v_rc == 0:
                         state.status = "completed"
-                        state.stop_reason = "目标已完成并通过本地验收命令。"
+                        state.stop_reason = t("feat.goal.verify_ok_reason")
                         save_goal_state(goals_dir, state)
-                        log(f"[bold #22c55e]✓ Goal {state.goal_id} 完成并通过验收！[/]")
+                        log(t("feat.goal.verify_ok_log", goal_id=state.goal_id))
                         return state
                     else:
                         state.pending_feedback = (
@@ -435,13 +439,13 @@ def run_goal_loop(
                             f"Fix the issue and re-verify before outputting {DONE_MARKER}."
                         )
                         save_goal_state(goals_dir, state)
-                        log(f"[bold #eab308]✗ 验收失败 (exit {v_rc})，已驳回完成声明并喂回下一轮修复。[/]")
+                        log(t("feat.goal.verify_fail_log", rc=v_rc))
                 else:
                     state.history.append(rec)
                     state.status = "completed"
-                    state.stop_reason = "目标已完成。"
+                    state.stop_reason = t("feat.goal.done_reason")
                     save_goal_state(goals_dir, state)
-                    log(f"[bold #22c55e]✓ Goal {state.goal_id} 已完成！[/]")
+                    log(t("feat.goal.done_log", goal_id=state.goal_id))
                     return state
             else:
                 state.history.append(rec)
@@ -453,13 +457,13 @@ def run_goal_loop(
                 sleep_fn(state.config.cooldown_s)
             except KeyboardInterrupt:
                 state.status = "paused"
-                state.stop_reason = "用户在轮间冷却期间按 Ctrl+C 暂停。"
+                state.stop_reason = t("feat.goal.cooldown_ctrl_c_reason")
                 save_goal_state(goals_dir, state)
-                log(f"[#eab308]已暂停并保存进度。随时使用 `/goal resume {state.goal_id}` 续跑。[/]")
+                log(t("feat.goal.ctrl_c_log", goal_id=state.goal_id))
                 return state
 
     state.status = "paused"
-    state.stop_reason = f"已达到最大轮数上限 ({state.config.max_turns} 轮)，任务自动暂停。"
+    state.stop_reason = t("feat.goal.max_turns_reason", max_turns=state.config.max_turns)
     save_goal_state(goals_dir, state)
-    log(f"[bold #eab308]{state.stop_reason}[/] 如需继续可调高轮数或运行 `/goal resume {state.goal_id}`。")
+    log(t("feat.goal.max_turns_log", reason=state.stop_reason, goal_id=state.goal_id))
     return state

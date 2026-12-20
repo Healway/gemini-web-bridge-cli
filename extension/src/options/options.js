@@ -1,12 +1,14 @@
 /*
- * Always Allow 自动确认 —— 设置页逻辑
- * 配置模型即 UI：所有控件直接读写 state.draft，保存时整体写回 storage。
+ * Always Allow Auto-Confirm — Options page logic
+ * Config model is the UI: all controls read/write state.draft directly and persist on save.
  */
 (function () {
   'use strict';
 
   const Config = globalThis.AAConfig;
   const Core = globalThis.AACore;
+  const I18n = globalThis.GWBI18n;
+  const t = function (key, vars) { return I18n.t(key, vars); };
 
   const state = {
     draft: null,
@@ -132,14 +134,14 @@
   function markDirty() {
     state.dirty = true;
     const d = $('dirty');
-    d.textContent = '有未保存修改';
+    d.textContent = t('options.dirtyUnsaved');
     d.classList.add('on');
   }
 
   function markClean() {
     state.dirty = false;
     const d = $('dirty');
-    d.textContent = '已同步';
+    d.textContent = t('options.dirtySynced');
     d.classList.remove('on');
   }
 
@@ -184,7 +186,7 @@
   }
 
   function formatTabOption(tab) {
-    const title = (tab.title || '网页').trim().slice(0, 32);
+    const title = (tab.title || t('options.tabDefaultTitle')).trim().slice(0, 32);
     const shortUrl = String(tab.url || '').replace(/^https?:\/\//i, '').slice(0, 42);
     return title + ' — ' + shortUrl;
   }
@@ -199,8 +201,8 @@
     const autoOpt = document.createElement('option');
     autoOpt.value = '';
     autoOpt.textContent = tabs.length
-      ? '自动选择（' + tabs.length + ' 个已授权标签页）'
-      : '未检测到已打开的已授权标签页';
+      ? t('options.tabAutoSelect', { count: tabs.length })
+      : t('options.tabNoneFound');
     sel.appendChild(autoOpt);
 
     let prevStillExists = false;
@@ -246,9 +248,9 @@
     const d = state.draft;
 
     const items = [
-      ['启用自动点击', function () { return d.enabled; }, function (v) { d.enabled = v; }],
-      ['试运行模式', function () { return d.dryRun; }, function (v) { d.dryRun = v; }],
-      ['调试日志', function () { return d.debug; }, function (v) { d.debug = v; }]
+      [t('options.quickEnable'), function () { return d.enabled; }, function (v) { d.enabled = v; }],
+      [t('options.quickDryRun'), function () { return d.dryRun; }, function (v) { d.dryRun = v; }],
+      [t('options.quickDebug'), function () { return d.debug; }, function (v) { d.debug = v; }]
     ];
 
     items.forEach(function (item) {
@@ -264,31 +266,31 @@
 
   const TIMING_GROUPS = [
     {
-      title: '扫描与轮询',
+      titleKey: 'options.timingGroupScan',
       specs: [
-        ['initialDelayMs', '首次扫描延迟', 'ms', 0, 60000, '页面加载后等待 SPA 渲染的时间'],
-        ['mutationDebounceMs', 'DOM 变化防抖', 'ms', 0, 5000, '流式输出频繁更新 DOM 时的合并窗口'],
-        ['minScanIntervalMs', '扫描最小间隔', 'ms', 0, 5000, '两次扫描之间的硬节流'],
-        ['fastPollWindowMs', '快速轮询窗口', 'ms', 0, 300000, '页面刚打开时的高频捕捉窗口'],
-        ['fastPollMs', '快速轮询间隔', 'ms', 50, 10000, '窗口期内的轮询频率'],
-        ['idlePollMs', '空闲心跳间隔', 'ms', 200, 30000, '静默期的兜底检查周期']
+        ['initialDelayMs', 'options.timing.initialDelayMs.label', 'options.unitMs', 0, 60000, 'options.timing.initialDelayMs.hint'],
+        ['mutationDebounceMs', 'options.timing.mutationDebounceMs.label', 'options.unitMs', 0, 5000, 'options.timing.mutationDebounceMs.hint'],
+        ['minScanIntervalMs', 'options.timing.minScanIntervalMs.label', 'options.unitMs', 0, 5000, 'options.timing.minScanIntervalMs.hint'],
+        ['fastPollWindowMs', 'options.timing.fastPollWindowMs.label', 'options.unitMs', 0, 300000, 'options.timing.fastPollWindowMs.hint'],
+        ['fastPollMs', 'options.timing.fastPollMs.label', 'options.unitMs', 50, 10000, 'options.timing.fastPollMs.hint'],
+        ['idlePollMs', 'options.timing.idlePollMs.label', 'options.unitMs', 200, 30000, 'options.timing.idlePollMs.hint']
       ]
     },
     {
-      title: '点击校验与重试',
+      titleKey: 'options.timingGroupVerify',
       specs: [
-        ['verifyAfterClickMs', '点击后校验延迟', 'ms', 100, 10000, '点击后检查卡片是否消失的等待时间'],
-        ['retryBackoffMs', '重试退避基数', 'ms', 0, 10000, '第 n 次重试等待 n × 该值'],
-        ['maxAttempts', '最大点击尝试', '次', 1, 5, '同一按钮最多尝试次数（含首次）']
+        ['verifyAfterClickMs', 'options.timing.verifyAfterClickMs.label', 'options.unitMs', 100, 10000, 'options.timing.verifyAfterClickMs.hint'],
+        ['retryBackoffMs', 'options.timing.retryBackoffMs.label', 'options.unitMs', 0, 10000, 'options.timing.retryBackoffMs.hint'],
+        ['maxAttempts', 'options.timing.maxAttempts.label', 'options.unitCount', 1, 5, 'options.timing.maxAttempts.hint']
       ]
     },
     {
-      title: '限流保护',
+      titleKey: 'options.timingGroupRate',
       specs: [
-        ['maxClicksPerCard', '同卡片点击上限', '次', 1, 100, '按卡片文案指纹计数，防死循环'],
-        ['cardWindowMs', '卡片计数窗口', 'ms', 1000, 600000, '同卡片计数的滑动时间窗'],
-        ['minIntervalMs', '两次点击最小间隔', 'ms', 0, 60000, '全局节流，防止误连点'],
-        ['maxClicksPerMinute', '每分钟点击上限', '次', 1, 300, '超出后自动暂停等待下个窗口']
+        ['maxClicksPerCard', 'options.timing.maxClicksPerCard.label', 'options.unitCount', 1, 100, 'options.timing.maxClicksPerCard.hint'],
+        ['cardWindowMs', 'options.timing.cardWindowMs.label', 'options.unitMs', 1000, 600000, 'options.timing.cardWindowMs.hint'],
+        ['minIntervalMs', 'options.timing.minIntervalMs.label', 'options.unitMs', 0, 60000, 'options.timing.minIntervalMs.hint'],
+        ['maxClicksPerMinute', 'options.timing.maxClicksPerMinute.label', 'options.unitCount', 1, 300, 'options.timing.maxClicksPerMinute.hint']
       ]
     }
   ];
@@ -296,24 +298,24 @@
   function renderTiming() {
     const box = $('timingBox');
     box.innerHTML = '';
-    const t = state.draft.timing;
+    const timing = state.draft.timing;
 
     TIMING_GROUPS.forEach(function (group) {
       const panel = make('div', 'panel');
-      panel.appendChild(make('div', 'panel-title-bar', group.title));
+      panel.appendChild(make('div', 'panel-title-bar', t(group.titleKey)));
       const body = make('div', 'panel-body');
       const grid = make('div', 'timing-grid');
 
       group.specs.forEach(function (spec) {
         const key = spec[0];
         const item = make('div', 'timing-item');
-        item.appendChild(make('label', null, spec[1]));
+        item.appendChild(make('label', null, t(spec[1])));
 
         const numWrap = make('div', 'num-wrap');
-        numWrap.appendChild(numberInput(function () { return t[key]; }, function (v) { t[key] = v; }, spec[3], spec[4]));
-        numWrap.appendChild(make('span', 'num-unit', spec[2]));
+        numWrap.appendChild(numberInput(function () { return timing[key]; }, function (v) { timing[key] = v; }, spec[3], spec[4]));
+        numWrap.appendChild(make('span', 'num-unit', t(spec[2])));
         item.appendChild(numWrap);
-        item.appendChild(make('span', 'hint', spec[5]));
+        item.appendChild(make('span', 'hint', t(spec[5])));
         grid.appendChild(item);
       });
 
@@ -331,43 +333,43 @@
     const s = state.draft.safety;
 
     const togglesPanel = make('div', 'panel');
-    togglesPanel.appendChild(make('div', 'panel-title-bar', '行为护栏'));
+    togglesPanel.appendChild(make('div', 'panel-title-bar', t('options.safetyGroupBehavior')));
     const list = make('div', 'setting-list');
-    list.appendChild(settingToggleRow('必须位于容器内', '仅允许点击落在规则容器选择器内部的按钮，是防误触的第一道边界。',
+    list.appendChild(settingToggleRow(t('options.safety.requireContainer.title'), t('options.safety.requireContainer.desc'),
       function () { return s.requireContainer; }, function (v) { s.requireContainer = v; }));
-    list.appendChild(settingToggleRow('自动展开折叠卡片', '当授权卡片默认折叠时，先点击展开行再触发允许按钮。',
+    list.appendChild(settingToggleRow(t('options.safety.autoExpand.title'), t('options.safety.autoExpand.desc'),
       function () { return s.autoExpand !== false; }, function (v) { s.autoExpand = v; }));
-    list.appendChild(settingToggleRow('鼠标悬停时让路', '检测到指针正停留在目标按钮附近时暂停自动点击，避免与手动操作冲突。',
+    list.appendChild(settingToggleRow(t('options.safety.skipIfUserHovering.title'), t('options.safety.skipIfUserHovering.desc'),
       function () { return s.skipIfUserHovering; }, function (v) { s.skipIfUserHovering = v; }));
-    list.appendChild(settingToggleRow('后台标签页也点击', '开启后切走标签页仍会自动确认，且长输出把折叠卡片顶出视口时也会尝试展开。',
+    list.appendChild(settingToggleRow(t('options.safety.backgroundClick.title'), t('options.safety.backgroundClick.desc'),
       function () { return !s.onlyWhenVisible; }, function (v) { s.onlyWhenVisible = !v; }));
-    list.appendChild(settingToggleRow('保持页面前台状态（防后台休眠）', '向页面屏蔽切走标签页与失焦事件，让 Gemini 等页面始终认为自己在前台，避免后台挂起不弹出确认卡片。',
+    list.appendChild(settingToggleRow(t('options.safety.keepPageAwake.title'), t('options.safety.keepPageAwake.desc'),
       function () { return s.keepPageAwake !== false; }, function (v) { s.keepPageAwake = v; }));
-    list.appendChild(settingToggleRow('点击前高亮描边', '点击前给目标按钮叠加 500ms 蓝色轮廓，便于肉眼确认命中位置。',
+    list.appendChild(settingToggleRow(t('options.safety.debugHighlight.title'), t('options.safety.debugHighlight.desc'),
       function () { return s.debugHighlight !== false; }, function (v) { s.debugHighlight = v; }));
     togglesPanel.appendChild(list);
     box.appendChild(togglesPanel);
 
     const rulesPanel = make('div', 'panel');
-    rulesPanel.appendChild(make('div', 'panel-title-bar', '结构与文本校验'));
+    rulesPanel.appendChild(make('div', 'panel-title-bar', t('options.safetyGroupStructure')));
     const body = make('div', 'panel-body');
 
     const hoverWrap = make('div', 'num-wrap');
     hoverWrap.appendChild(numberInput(function () { return s.hoverWindowMs; }, function (v) { s.hoverWindowMs = v; }, 0, 10000));
-    hoverWrap.appendChild(make('span', 'num-unit', 'ms'));
-    body.appendChild(field('悬停让路窗口', hoverWrap, '指针离开按钮后等待多久恢复自动点击。'));
+    hoverWrap.appendChild(make('span', 'num-unit', t('options.unitMs')));
+    body.appendChild(field(t('options.safety.hoverWindowMs.label'), hoverWrap, t('options.safety.hoverWindowMs.hint')));
 
     const minBtnWrap = make('div', 'num-wrap');
     minBtnWrap.appendChild(numberInput(function () { return s.minCardButtons; }, function (v) { s.minCardButtons = v; }, 1, 10));
-    minBtnWrap.appendChild(make('span', 'num-unit', '个'));
-    body.appendChild(field('卡片最少按钮数', minBtnWrap, '按钮组内至少包含该数量按钮才视作授权确认卡片（语言无关）。'));
+    minBtnWrap.appendChild(make('span', 'num-unit', t('options.unitButtons')));
+    body.appendChild(field(t('options.safety.minCardButtons.label'), minBtnWrap, t('options.safety.minCardButtons.hint')));
 
-    body.appendChild(field('禁用词（每行一个）', listInput(function () { return s.denyKeywords; }, function (v) { s.denyKeywords = v; }, 5),
-      '按钮文字命中任意禁用词即直接拒绝，优先级高于一切定位策略。'));
-    body.appendChild(field('卡片文案要求（可选）', listInput(function () { return s.cardTextIncludes; }, function (v) { s.cardTextIncludes = v; }, 4),
-      '留空表示纯结构判定（推荐，不随语言变化）；填写后支持普通子串或 re: 前缀正则。'));
-    body.appendChild(field('文案匹配模式', selectInput(
-      [['any', '任一命中（any）'], ['all', '全部命中（all）']],
+    body.appendChild(field(t('options.safety.denyKeywords.label'), listInput(function () { return s.denyKeywords; }, function (v) { s.denyKeywords = v; }, 5),
+      t('options.safety.denyKeywords.hint')));
+    body.appendChild(field(t('options.safety.cardTextIncludes.label'), listInput(function () { return s.cardTextIncludes; }, function (v) { s.cardTextIncludes = v; }, 4),
+      t('options.safety.cardTextIncludes.hint')));
+    body.appendChild(field(t('options.safety.cardTextIncludesMode.label'), selectInput(
+      [['any', t('options.safety.modeAny')], ['all', t('options.safety.modeAll')]],
       function () { return s.cardTextIncludesMode || 'any'; },
       function (v) { s.cardTextIncludesMode = v; }
     )));
@@ -400,15 +402,15 @@
       function (checked) {
         rule.enabled = checked;
         badge.className = 'badge ' + (checked ? 'on' : 'off');
-        badge.textContent = checked ? '启用' : '停用';
+        badge.textContent = t(checked ? 'options.rule.enabled' : 'options.rule.disabled');
       },
       true
     );
     sw.wrap.addEventListener('click', function (e) { e.stopPropagation(); });
 
-    const nameSpan = make('span', 'rname', rule.name || '未命名规则');
-    const badge = make('span', 'badge ' + (rule.enabled !== false ? 'on' : 'off'), rule.enabled !== false ? '启用' : '停用');
-    const meta = make('span', 'meta', (rule.urlPatterns || []).join(' · ') || '未设置 URL');
+    const nameSpan = make('span', 'rname', rule.name || t('options.rule.unnamed'));
+    const badge = make('span', 'badge ' + (rule.enabled !== false ? 'on' : 'off'), t(rule.enabled !== false ? 'options.rule.enabled' : 'options.rule.disabled'));
+    const meta = make('span', 'meta', (rule.urlPatterns || []).join(' · ') || t('options.rule.noUrl'));
 
     summary.appendChild(sw.wrap);
     summary.appendChild(nameSpan);
@@ -418,26 +420,26 @@
 
     const body = make('div', 'rule-body');
 
-    body.appendChild(field('规则名称', textInput(function () { return rule.name; }, function (v) {
+    body.appendChild(field(t('options.rule.nameLabel'), textInput(function () { return rule.name; }, function (v) {
       rule.name = v;
-      nameSpan.textContent = v || '未命名规则';
-    }, '例如：Google Gemini · 工具确认卡片')));
+      nameSpan.textContent = v || t('options.rule.unnamed');
+    }, t('options.rule.namePlaceholder'))));
 
-    body.appendChild(field('URL 匹配（每行一条）', listInput(function () { return rule.urlPatterns; }, function (v) {
+    body.appendChild(field(t('options.rule.urlLabel'), listInput(function () { return rule.urlPatterns; }, function (v) {
       rule.urlPatterns = v;
-      meta.textContent = v.join(' · ') || '未设置 URL';
-    }, 3), '支持通配 https://example.com/*、前缀或 re: 正则。非 Gemini 站点请点击下方「授权站点」授予访问权限。'));
+      meta.textContent = v.join(' · ') || t('options.rule.noUrl');
+    }, 3), t('options.rule.urlHint')));
 
-    body.appendChild(field('容器选择器（每行一条）', listInput(function () { return rule.containerSelectors; }, function (v) {
+    body.appendChild(field(t('options.rule.containerLabel'), listInput(function () { return rule.containerSelectors; }, function (v) {
       rule.containerSelectors = v;
-    }, 2), '按钮必须落在这些容器内才允许点击。Gemini 默认使用 remy-confirmation-card-v2。'));
+    }, 2), t('options.rule.containerHint')));
 
     const stTitle = make('div', 'field');
-    stTitle.appendChild(make('label', null, '定位策略'));
+    stTitle.appendChild(make('label', null, t('options.rule.strategiesLabel')));
     const stWrap = make('div');
     const stBox = make('div', 'strategies');
     stWrap.appendChild(stBox);
-    stWrap.appendChild(make('span', 'hint', '按从上到下优先级依次尝试，取第一个通过所有安全校验的按钮。'));
+    stWrap.appendChild(make('span', 'hint', t('options.rule.strategiesHint')));
     stTitle.appendChild(stWrap);
     body.appendChild(stTitle);
 
@@ -445,7 +447,7 @@
 
     const foot = make('div', 'rule-foot');
 
-    const addSt = make('button', 'btn subtle mini', '+ 添加策略');
+    const addSt = make('button', 'btn subtle mini', t('options.rule.addStrategy'));
     addSt.type = 'button';
     addSt.addEventListener('click', function () {
       rule.strategies.push({
@@ -460,22 +462,22 @@
       markDirty();
     });
 
-    const testBtn = make('button', 'btn subtle mini', '测试此规则');
+    const testBtn = make('button', 'btn subtle mini', t('options.rule.testRule'));
     testBtn.type = 'button';
     testBtn.addEventListener('click', function () { testRule(rule); });
 
-    const pickBtn = make('button', 'btn subtle mini', '拾取页面按钮');
+    const pickBtn = make('button', 'btn subtle mini', t('options.rule.pickButton'));
     pickBtn.type = 'button';
     pickBtn.addEventListener('click', function () { pickForRule(rule); });
 
-    const permBtn = make('button', 'btn subtle mini', '授权站点');
+    const permBtn = make('button', 'btn subtle mini', t('options.rule.authorizeSite'));
     permBtn.type = 'button';
     permBtn.addEventListener('click', function () { requestPermission(rule); });
 
-    const delBtn = make('button', 'btn subtle mini danger', '删除规则');
+    const delBtn = make('button', 'btn subtle mini danger', t('options.rule.deleteRule'));
     delBtn.type = 'button';
     delBtn.addEventListener('click', function () {
-      if (!confirm('确定删除规则「' + (rule.name || '未命名') + '」？')) return;
+      if (!confirm(t('options.rule.confirmDelete', { name: rule.name || t('options.rule.unnamedShort') }))) return;
       state.draft.rules.splice(idx, 1);
       renderRules();
       markDirty();
@@ -493,32 +495,43 @@
     return details;
   }
 
-  const STRATEGY_TYPES = [
-    ['card-last', '卡片最右（不分语言）'],
-    ['text', '文字（text）'],
-    ['css', '选择器（css）'],
-    ['aria', '无障碍（aria）']
-  ];
+  function getStrategyTypes() {
+    return [
+      ['card-last', t('options.strategy.typeCardLast')],
+      ['text', t('options.strategy.typeText')],
+      ['css', t('options.strategy.typeCss')],
+      ['aria', t('options.strategy.typeAria')]
+    ];
+  }
 
-  const MATCH_MODES = [
-    ['exact', '精确'],
-    ['contains', '包含'],
-    ['regex', '正则']
-  ];
+  function getMatchModes() {
+    return [
+      ['exact', t('options.strategy.modeExact')],
+      ['contains', t('options.strategy.modeContains')],
+      ['regex', t('options.strategy.modeRegex')]
+    ];
+  }
 
   function renderStrategies(container, rule) {
     container.innerHTML = '';
 
     const head = make('div', 'strategy-head');
-    ['类型', '匹配方式', '值 / 选择器', '作用域（可选）', '启用', ''].forEach(function (t) {
-      head.appendChild(make('span', null, t));
+    [
+      t('options.strategy.colType'),
+      t('options.strategy.colMode'),
+      t('options.strategy.colValue'),
+      t('options.strategy.colScope'),
+      t('options.strategy.colEnabled'),
+      ''
+    ].forEach(function (label) {
+      head.appendChild(make('span', null, label));
     });
     container.appendChild(head);
 
     rule.strategies.forEach(function (st, i) {
       const row = make('div', 'strategy');
 
-      const typeSel = selectInput(STRATEGY_TYPES,
+      const typeSel = selectInput(getStrategyTypes(),
         function () { return st.type || 'text'; },
         function (v) {
           st.type = v;
@@ -526,7 +539,7 @@
         });
       row.appendChild(typeSel);
 
-      const modeSel = selectInput(MATCH_MODES,
+      const modeSel = selectInput(getMatchModes(),
         function () { return st.matchMode || 'exact'; },
         function (v) { st.matchMode = v; });
       row.appendChild(modeSel);
@@ -540,7 +553,7 @@
       const scopeInput = document.createElement('input');
       scopeInput.type = 'text';
       scopeInput.value = st.scope || '';
-      scopeInput.placeholder = '限定范围选择器';
+      scopeInput.placeholder = t('options.strategy.scopePlaceholder');
       scopeInput.addEventListener('input', function () { st.scope = scopeInput.value; markDirty(); });
       row.appendChild(scopeInput);
 
@@ -548,28 +561,28 @@
         const isCardLast = (st.type || 'text') === 'card-last';
         const isCss = (st.type || 'text') === 'css';
         modeSel.disabled = isCardLast || isCss;
-        modeSel.title = isCardLast ? 'card-last 策略按结构定位，无需匹配方式' : (isCss ? 'CSS 选择器不使用文本匹配方式' : '');
+        modeSel.title = isCardLast ? t('options.strategy.cardLastModeTitle') : (isCss ? t('options.strategy.cssModeTitle') : '');
         valueInput.disabled = isCardLast;
-        valueInput.title = isCardLast ? 'card-last 策略自动取卡片最右侧按钮，无需填写值' : '';
+        valueInput.title = isCardLast ? t('options.strategy.cardLastValueTitle') : '';
         valueInput.placeholder = isCardLast
-          ? '自动取卡片最右侧按钮'
+          ? t('options.strategy.cardLastValuePlaceholder')
           : (isCss ? '.button-group button.primary' : 'Always allow');
         scopeInput.disabled = isCardLast;
-        scopeInput.title = isCardLast ? 'card-last 策略使用上方容器选择器作为范围' : '';
+        scopeInput.title = isCardLast ? t('options.strategy.cardLastScopeTitle') : '';
       }
       syncStrategyInputs();
 
       const on = document.createElement('input');
       on.type = 'checkbox';
       on.checked = st.enabled !== false;
-      on.title = '启用该策略';
+      on.title = t('options.strategy.enableTitle');
       on.addEventListener('change', function () { st.enabled = on.checked; markDirty(); });
       row.appendChild(on);
 
       const ops = make('div', 'ops');
       const up = make('button', 'icon-btn', '↑');
       up.type = 'button';
-      up.title = '上移（提高优先级）';
+      up.title = t('options.strategy.moveUpTitle');
       up.addEventListener('click', function () {
         if (i === 0) return;
         rule.strategies.splice(i - 1, 0, rule.strategies.splice(i, 1)[0]);
@@ -578,7 +591,7 @@
       });
       const down = make('button', 'icon-btn', '↓');
       down.type = 'button';
-      down.title = '下移';
+      down.title = t('options.strategy.moveDownTitle');
       down.addEventListener('click', function () {
         if (i === rule.strategies.length - 1) return;
         rule.strategies.splice(i + 1, 0, rule.strategies.splice(i, 1)[0]);
@@ -587,7 +600,7 @@
       });
       const del = make('button', 'icon-btn danger', '✕');
       del.type = 'button';
-      del.title = '删除';
+      del.title = t('options.strategy.deleteTitle');
       del.addEventListener('click', function () {
         rule.strategies.splice(i, 1);
         renderStrategies(container, rule);
@@ -614,7 +627,7 @@
   async function testRule(rule, presetTab) {
     const tab = presetTab || (await getTargetTab(rule));
     if (!tab) {
-      toast('找不到已打开的已授权标签页，请先打开目标页面或点「授权站点」');
+      toast(t('options.toast.noAuthorizedTab'));
       return;
     }
     try {
@@ -643,21 +656,20 @@
         },
         args: [JSON.parse(JSON.stringify(rule)), JSON.parse(JSON.stringify(state.draft.safety))]
       });
-      showLog({ 目标标签页: tab.title || tab.url, rule: rule.name, 结果: out && out.result }, true);
+      showLog({ tab: tab.title || tab.url, rule: rule.name, result: out && out.result }, true);
       if (out && out.result && out.result.found) {
-        toast('命中：' + (out.result.target.text || '按钮'));
+        toast(t('options.toast.hit', { text: out.result.target.text || t('options.toast.hitButtonFallback') }));
       } else {
-        toast('未命中，已切换到诊断输出');
+        toast(t('options.toast.noHitSwitched'));
       }
     } catch (e) {
-      showLog('测试失败：' + (e && e.message ? e.message : e) +
-        '\n\n请确认目标标签页已加载完成，且已通过「授权站点」授予该域名主机权限。', true);
+      showLog(t('options.log.testFailed', { err: e && e.message ? e.message : e }), true);
     }
   }
 
   /* ------------------------------------------------------------- 元素拾取 */
 
-  function pickElementInPage(timeoutMs) {
+  function pickElementInPage(timeoutMs, tipText) {
     return new Promise(function (resolve) {
       const OLD = document.getElementById('__aa_picker__');
       if (OLD) OLD.remove();
@@ -671,7 +683,7 @@
 
       const tip = document.createElement('div');
       tip.style.cssText = 'position:fixed;left:50%;top:16px;transform:translateX(-50%);padding:8px 14px;background:#111827;color:#f9fafb;border-radius:7px;font:500 12.5px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);z-index:2147483647;pointer-events:none;';
-      tip.textContent = '点击需要自动点击的按钮 · Esc 取消';
+      tip.textContent = tipText || 'Click the button to auto-click · Esc to cancel';
 
       layer.appendChild(hl);
       document.documentElement.appendChild(layer);
@@ -788,7 +800,7 @@
   async function pickForRule(rule) {
     const tab = await getTargetTab(rule);
     if (!tab) {
-      toast('找不到已打开的已授权标签页，请先打开目标页面或点「授权站点」');
+      toast(t('options.toast.noAuthorizedTab'));
       return;
     }
 
@@ -806,7 +818,7 @@
       const [out] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: pickElementInPage,
-        args: [20000],
+        args: [20000, t('options.picker.tip')],
         awaitPromise: true
       });
       const picked = out && out.result;
@@ -819,7 +831,7 @@
       }
 
       if (!picked) {
-        toast('已取消拾取');
+        toast(t('options.toast.pickCancelled'));
         return;
       }
 
@@ -854,10 +866,10 @@
       });
       renderRules();
       markDirty();
-      showLog({ 目标标签页: tab.title || tab.url, 拾取结果: picked }, false);
-      toast('已添加定位策略，记得点击「保存更改」');
+      showLog({ tab: tab.title || tab.url, picked: picked }, false);
+      toast(t('options.toast.pickAdded'));
     } catch (e) {
-      showLog('拾取失败：' + (e && e.message ? e.message : e) + '\n\n请确认已为该站点点击「授权站点」授予访问权限。', true);
+      showLog(t('options.log.pickFailed', { err: e && e.message ? e.message : e }), true);
     }
   }
 
@@ -868,7 +880,7 @@
       (rule.urlPatterns || []).map(function (p) { return Config.toMatchPattern(p); }).filter(Boolean)
     ));
     if (!origins.length) {
-      toast('该规则没有可用于授权的 http(s) URL 模式');
+      toast(t('options.toast.noPermUrls'));
       return;
     }
     try {
@@ -876,12 +888,12 @@
       if (granted) {
         notifyBackground({ type: 'AA_RECONCILE', config: state.draft });
         await refreshTargetTabs();
-        toast('已授权：' + origins.join(' , '));
+        toast(t('options.toast.permGranted', { origins: origins.join(' , ') }));
       } else {
-        toast('未授权，该站点的自动注入不会生效');
+        toast(t('options.toast.permDenied'));
       }
     } catch (e) {
-      toast('授权失败：' + (e && e.message ? e.message : e));
+      toast(t('options.toast.permFailed', { err: e && e.message ? e.message : e }));
     }
   }
 
@@ -903,7 +915,7 @@
       try {
         const parsed = JSON.parse(String(reader.result));
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          toast('配置文件格式无效（需要 JSON 对象）');
+          toast(t('options.toast.importInvalid'));
           return;
         }
         state.draft = Config.sanitizeConfig(parsed);
@@ -911,9 +923,9 @@
         if (state.draft.rules[0]) state.openRuleIds.add(state.draft.rules[0].id);
         renderAll();
         markDirty();
-        toast('已导入草稿，点击「保存更改」生效');
+        toast(t('options.toast.importSuccess'));
       } catch (e) {
-        toast('JSON 解析失败');
+        toast(t('options.toast.importParseError'));
       }
     };
     reader.readAsText(file);
@@ -942,12 +954,12 @@
       }
 
       if (hasPendingOrigin) {
-        toast('已保存（新站点请点对应规则的「授权站点」并刷新目标页生效）', 3600);
+        toast(t('options.toast.savePendingOrigin'), 3600);
       } else {
-        toast('已保存，已打开的页面会立刻热更新');
+        toast(t('options.toast.saveSuccess'));
       }
     } catch (e) {
-      toast('保存失败：' + (e && e.message ? e.message : e));
+      toast(t('options.toast.saveFailed', { err: e && e.message ? e.message : e }));
     }
   }
 
@@ -961,6 +973,21 @@
   }
 
   async function boot() {
+    const lang = await I18n.loadLanguage();
+    const langSel = $('langSelect');
+    if (langSel) {
+      langSel.value = lang;
+      langSel.addEventListener('change', async function () {
+        await I18n.saveLanguage(langSel.value);
+        I18n.applyI18n();
+        renderAll();
+        await refreshTargetTabs();
+        if (state.dirty) markDirty();
+        else markClean();
+      });
+    }
+    I18n.applyI18n();
+
     try {
       const selfTab = await chrome.tabs.getCurrent();
       state.selfTabId = selfTab && selfTab.id ? selfTab.id : null;
@@ -986,7 +1013,7 @@
     });
     $('refreshTabs').addEventListener('click', function () {
       refreshTargetTabs().then(function (tabs) {
-        toast('已刷新：找到 ' + tabs.length + ' 个已授权标签页');
+        toast(t('options.toast.tabsRefreshed', { count: tabs.length }));
       });
     });
     $('openTargetTop').addEventListener('click', function () {
@@ -999,19 +1026,19 @@
 
     $('save').addEventListener('click', save);
     $('reset').addEventListener('click', function () {
-      if (!confirm('恢复默认配置？当前自定义规则会被替换（点击「保存更改」前不会覆盖已保存配置）。')) return;
+      if (!confirm(t('options.confirm.reset'))) return;
       state.draft = Config.clone(Config.DEFAULTS);
       state.openRuleIds.clear();
       if (state.draft.rules[0]) state.openRuleIds.add(state.draft.rules[0].id);
       renderAll();
       markDirty();
-      toast('已恢复默认草稿，点击「保存更改」生效');
+      toast(t('options.toast.resetSuccess'));
     });
     $('addRule').addEventListener('click', function () {
       const newId = Config.uid('rule');
       state.draft.rules.push({
         id: newId,
-        name: '新站点规则',
+        name: t('options.rule.newSiteName'),
         enabled: true,
         urlPatterns: ['https://example.com/*'],
         requireContainer: true,
@@ -1033,7 +1060,7 @@
     $('testBtn').addEventListener('click', async function () {
       const tab = await getTargetTab(null);
       if (!tab) {
-        toast('找不到已打开的已授权标签页，请先打开目标页面或点「授权站点」');
+        toast(t('options.toast.noAuthorizedTab'));
         return;
       }
       let picked = null;
@@ -1044,7 +1071,7 @@
           func: function (rules) {
             const C = globalThis.AACore;
             const url = location.href;
-            if (!C) return { url: url, id: null, note: 'core 未注入' };
+            if (!C) return { url: url, id: null, note: 'core not injected' };
             const hit = rules.filter(function (r) {
               return r.enabled !== false && C.matchesUrl(url, r.urlPatterns);
             })[0];
@@ -1058,15 +1085,14 @@
         });
         picked = out && out.result;
       } catch (e) {
-        showLog('测试失败：' + (e && e.message ? e.message : e) +
-          '\n\n请确认目标标签页为已加载完成的 Gemini 页面。', true);
+        showLog(t('options.log.testFailedGemini', { err: e && e.message ? e.message : e }), true);
         return;
       }
 
       const rule = picked && state.draft.rules.filter(function (r) { return r.id === picked.id; })[0];
       if (!rule) {
-        showLog({ 结论: '目标页面没有命中任何启用规则的 URL 模式', url: picked && picked.url, 已配置规则: picked && picked.rules }, true);
-        toast('目标页没有命中规则');
+        showLog({ conclusion: t('options.log.noRuleUrlMatch'), url: picked && picked.url, rules: picked && picked.rules }, true);
+        toast(t('options.toast.noRuleMatch'));
         return;
       }
       testRule(rule, tab);
@@ -1076,9 +1102,9 @@
       const text = $('log').textContent || '';
       if (!text) return;
       navigator.clipboard.writeText(text).then(function () {
-        toast('已复制诊断输出');
+        toast(t('options.toast.copiedLog'));
       }).catch(function () {
-        toast('复制失败');
+        toast(t('options.toast.copyFailed'));
       });
     });
 
