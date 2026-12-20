@@ -978,21 +978,60 @@
     return new File([bytes], filename, { type: mimeType });
   }
 
-  function countAttachmentPreviews() {
-    const previews = document.querySelectorAll(
-      'uploader-file-preview, .file-preview, .image-preview, .attachment-preview, [data-test-id="file-preview"], .input-area-container img[src^="blob:"], .input-area-container img[src^="data:"], .input-area-container video[src^="blob:"], .input-area-container .file-chip, .input-area-container [data-test-id="file-chip"]'
-    );
+  function getComposerArea(editor) {
+    return (editor && editor.closest && editor.closest('input-area-v2, .input-area-container, form'))
+      || document.querySelector('input-area-v2, .input-area-container')
+      || document;
+  }
+
+  function countAttachmentPreviews(editor) {
+    const area = getComposerArea(editor);
+    const selector = [
+      'uploader-file-preview',
+      'uploader-file-preview-container',
+      '.file-preview',
+      '.image-preview',
+      '.attachment-preview',
+      '.attachment-chip',
+      '[data-test-id="file-preview"]',
+      '[data-test-id="file-chip"]',
+      '[data-test-id*="attachment"]',
+      'button[aria-label*="Remove file" i]',
+      'button[aria-label*="移除"]',
+      'button[aria-label*="删除附件"]',
+      'img[src^="blob:"]',
+      'img[src^="data:"]',
+      'video[src^="blob:"]',
+      'video[src^="data:"]',
+      '.file-chip'
+    ].join(', ');
+    const seen = new Set();
+    const nodes = area.querySelectorAll(selector);
     let count = 0;
-    for (const el of previews) {
-      if (isVisible(el)) count++;
+    for (const el of nodes) {
+      if (!seen.has(el) && isVisible(el)) {
+        seen.add(el);
+        count++;
+      }
     }
     return count;
   }
 
+  function hasFilenameInComposer(editor, images) {
+    if (!Array.isArray(images) || !images.length) return false;
+    const area = getComposerArea(editor);
+    const hay = String(area.textContent || '') + ' ' + Array.from(area.querySelectorAll('[title], [aria-label]'))
+      .map(function (el) { return (el.getAttribute('title') || '') + ' ' + (el.getAttribute('aria-label') || ''); })
+      .join(' ');
+    for (const im of images) {
+      const name = String((im && im.filename) || '').trim();
+      if (name && hay.indexOf(name) !== -1) return true;
+    }
+    return false;
+  }
+
   function hasUploadSpinner(editor) {
-    const area = (editor && editor.closest && editor.closest('input-area-v2, .input-area-container, form'))
-      || document.querySelector('input-area-v2, .input-area-container')
-      || document;
+    const area = getComposerArea(editor);
     const spinners = area.querySelectorAll('mat-progress-spinner, mat-progress-bar, [role="progressbar"], .uploading');
     for (const sp of spinners) {
       if (isVisible(sp)) return true;
@@ -1012,24 +1051,41 @@
       detail: 'Attaching ' + images.length + (hasVideo ? ' media file(s)...' : ' image(s)...')
     });
 
-    const beforeCount = countAttachmentPreviews();
+    const beforeCount = countAttachmentPreviews(editor);
     const dt = new DataTransfer();
     for (let i = 0; i < images.length; i++) {
       dt.items.add(base64ToFile(images[i], i + 1));
     }
 
+    function isAttachmentDetected() {
+      return countAttachmentPreviews(editor) > beforeCount
+        || hasUploadSpinner(editor)
+        || hasFilenameInComposer(editor, images);
+    }
+
+    async function waitForAttachStart(timeoutMs) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (isAttachmentDetected()) return true;
+        await sleep(150);
+      }
+      return isAttachmentDetected();
+    }
+
     async function tryFileInput() {
-      const fileInputs = document.querySelectorAll('input[type="file"]');
+      if (isAttachmentDetected()) return true;
+      const area = getComposerArea(editor);
+      let fileInputs = Array.from(area.querySelectorAll('input[type="file"]'));
+      if (!fileInputs.length) {
+        fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
+      }
       for (const inp of fileInputs) {
+        if (isAttachmentDetected()) return true;
         try {
           inp.files = dt.files;
           inp.dispatchEvent(new Event('change', { bubbles: true }));
-          const inputDeadline = Date.now() + 2500;
-          while (Date.now() < inputDeadline) {
-            if (countAttachmentPreviews() > beforeCount || hasUploadSpinner(editor)) {
-              return true;
-            }
-            await sleep(150);
+          if (await waitForAttachStart(hasVideo ? 6000 : 2500)) {
+            return true;
           }
         } catch (e) { /* try next */ }
       }
@@ -1037,6 +1093,7 @@
     }
 
     async function tryPaste() {
+      if (isAttachmentDetected()) return true;
       editor.focus();
       const pasteEvt = new ClipboardEvent('paste', {
         bubbles: true,
@@ -1044,18 +1101,12 @@
         clipboardData: dt
       });
       editor.dispatchEvent(pasteEvt);
-      const pasteDeadline = Date.now() + 2000;
-      while (Date.now() < pasteDeadline) {
-        if (countAttachmentPreviews() > beforeCount || hasUploadSpinner(editor)) {
-          return true;
-        }
-        await sleep(150);
-      }
-      return false;
+      return await waitForAttachStart(hasVideo ? 3000 : 2000);
     }
 
     async function tryDrop() {
-      const dropTarget = editor.closest('input-area-v2, .input-area-container, form') || editor;
+      if (isAttachmentDetected()) return true;
+      const dropTarget = getComposerArea(editor) || editor;
       try {
         const dropEvt = new DragEvent('drop', {
           bubbles: true,
@@ -1063,13 +1114,7 @@
           dataTransfer: dt
         });
         dropTarget.dispatchEvent(dropEvt);
-        const dropDeadline = Date.now() + 2500;
-        while (Date.now() < dropDeadline) {
-          if (countAttachmentPreviews() > beforeCount || hasUploadSpinner(editor)) {
-            return true;
-          }
-          await sleep(150);
-        }
+        return await waitForAttachStart(hasVideo ? 5000 : 2500);
       } catch (e) { /* ignore */ }
       return false;
     }
@@ -1094,16 +1139,16 @@
     const uploadDeadline = Date.now() + (hasVideo ? 75000 : 25000);
     await sleep(hasVideo ? 1200 : 400);
     while (Date.now() < uploadDeadline) {
-      if (!hasUploadSpinner(editor) && countAttachmentPreviews() > beforeCount) {
+      if (!hasUploadSpinner(editor) && (countAttachmentPreviews(editor) > beforeCount || hasFilenameInComposer(editor, images))) {
         // Brief stability check in case spinner appears right after preview mounts
         await sleep(hasVideo ? 600 : 300);
-        if (!hasUploadSpinner(editor) && countAttachmentPreviews() > beforeCount) {
+        if (!hasUploadSpinner(editor) && (countAttachmentPreviews(editor) > beforeCount || hasFilenameInComposer(editor, images))) {
           return true;
         }
       }
       await sleep(250);
     }
-    return !hasUploadSpinner(editor) && countAttachmentPreviews() > beforeCount;
+    return !hasUploadSpinner(editor) && (countAttachmentPreviews(editor) > beforeCount || hasFilenameInComposer(editor, images));
   }
 
   /* -------------------------------------------- HTML-to-Markdown Engine */
