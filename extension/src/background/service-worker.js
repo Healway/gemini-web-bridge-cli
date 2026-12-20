@@ -6,7 +6,9 @@
  *   2. 维护工具栏角标（session 持久化会话计数 + alarms 定时清角标）
  *   3. 串行汇总本地时区统计、处理快捷键
  */
-importScripts('/src/shared/config.js');
+if (typeof importScripts === 'function') {
+  importScripts('/src/shared/config.js');
+}
 
 const DYNAMIC_ID = 'aa-dynamic';
 const DYNAMIC_AWAKE_ID = 'aa-dynamic-awake';
@@ -83,6 +85,8 @@ async function _reconcileDynamicScriptsImpl(config) {
       patterns.add(mp);
     }
   }
+
+  if (!chrome.scripting) return { registered: [], skipped: [] };
 
   try {
     const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [DYNAMIC_ID, DYNAMIC_AWAKE_ID] });
@@ -237,19 +241,21 @@ function recordClickSerialized() {
 
 /* -------------------------------------------------------------------- 事件 */
 
-chrome.alarms.onAlarm.addListener(function (alarm) {
-  if (alarm && alarm.name === CLEAR_BADGE_ALARM) {
-    clearBadgeIfDue(false);
-  }
-});
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener(function (alarm) {
+    if (alarm && alarm.name === CLEAR_BADGE_ALARM) {
+      clearBadgeIfDue(false);
+    }
+  });
+}
 
 chrome.runtime.onInstalled.addListener(async function (details) {
   const config = await AAConfig.load();
   await AAConfig.save(config); // 补齐新增默认字段
   await reconcileDynamicScripts();
   await updateBadge();
-  if (details.reason === 'install') {
-    chrome.runtime.openOptionsPage();
+  if (details.reason === 'install' && chrome.runtime && typeof chrome.runtime.openOptionsPage === 'function') {
+    try { chrome.runtime.openOptionsPage(); } catch (e) { /* ignore */ }
   }
 });
 
@@ -323,13 +329,15 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   }
 });
 
-chrome.commands.onCommand.addListener(async function (command) {
-  if (command !== 'toggle-enabled') return;
-  const config = await AAConfig.load();
-  config.enabled = !config.enabled;
-  await AAConfig.save(config);
-  await updateBadge();
-});
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener(async function (command) {
+    if (command !== 'toggle-enabled') return;
+    const config = await AAConfig.load();
+    config.enabled = !config.enabled;
+    await AAConfig.save(config);
+    await updateBadge();
+  });
+}
 
 // Service Worker 冷启动时也校准一次
 (async function () {
@@ -338,4 +346,6 @@ chrome.commands.onCommand.addListener(async function (command) {
 })();
 
 // Gemini Web Local Bridge WebSocket client (preserves all Always Allow behavior above)
-importScripts('/src/shared/bridge-bootstrap.js', '/src/background/bridge-ws.js');
+if (typeof importScripts === 'function') {
+  importScripts('/src/shared/bridge-bootstrap.js', '/src/background/bridge-ws.js');
+}

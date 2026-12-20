@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# One-click portable installer for Gemini Web Local Bridge CLI (macOS).
+# One-click portable installer for Gemini Web Local Bridge CLI (macOS & Linux).
 # Creates local venv, installs dependencies, initializes config.json from config.example.json,
 # clears macOS quarantine attributes on bundled launchers, and optionally creates a Desktop shortcut.
 
 set -euo pipefail
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
+OS_NAME="$(uname -s)"
+if [[ "$OS_NAME" == "Darwin" ]]; then
+  export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
+fi
 
 CREATE_DESKTOP_SHORTCUT=0
 while [[ $# -gt 0 ]]; do
@@ -55,38 +58,71 @@ if [[ ! -f "$CONFIG_PATH" && -f "$EXAMPLE_CONFIG_PATH" ]]; then
   echo "[Install] Created config.json from config.example.json"
 fi
 
-chmod +x "$ROOT/install.sh" "$ROOT"/scripts/mac/*.sh "$ROOT/启动-Gemini网页CLI.command" "$ROOT/停止全部.command" 2>/dev/null || true
+if [[ "$OS_NAME" == "Linux" ]]; then
+  chmod +x "$ROOT/install.sh" "$ROOT"/scripts/linux/*.sh 2>/dev/null || true
 
-# Best-effort clear Gatekeeper quarantine flag so Finder double-click works smoothly
-if command -v xattr >/dev/null 2>&1; then
-  xattr -d com.apple.quarantine "$ROOT/install.sh" "$ROOT"/scripts/mac/*.sh "$ROOT/启动-Gemini网页CLI.command" "$ROOT/停止全部.command" 2>/dev/null || true
-fi
+  if [[ "$CREATE_DESKTOP_SHORTCUT" -eq 1 ]]; then
+    DESKTOP_DIR="$HOME/Desktop"
+    mkdir -p "$DESKTOP_DIR"
+    SHORTCUT_PATH="$DESKTOP_DIR/Gemini-Web-CLI.desktop"
+    cat >"$SHORTCUT_PATH" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Gemini Web CLI
+Comment=Launch Gemini Web Local Bridge CLI
+Exec=bash -lc "cd '$ROOT' && exec bash ./scripts/linux/launch-all.sh"
+Terminal=true
+Categories=Development;Utility;
+EOF
+    chmod +x "$SHORTCUT_PATH"
+    echo "[Install] Created Desktop shortcut: $SHORTCUT_PATH"
+  fi
 
-if [[ "$CREATE_DESKTOP_SHORTCUT" -eq 1 ]]; then
-  DESKTOP_DIR="$HOME/Desktop"
-  mkdir -p "$DESKTOP_DIR"
-  SHORTCUT_PATH="$DESKTOP_DIR/Gemini-Web-CLI.command"
-  cat >"$SHORTCUT_PATH" <<EOF
+  echo ""
+  echo "[Install] Done! Next steps (Linux):"
+  echo "  1. Start via './scripts/linux/launch-all.sh'."
+  echo "  2. On first run, type '/browser' in the CLI to bring up the dedicated Edge/Chrome/Chromium window,"
+  echo "     sign into https://gemini.google.com/app, and load the unpacked extension at:"
+  echo "     $ROOT/extension"
+  echo "     (Edge: edge://extensions -> Developer Mode -> Load unpacked; Chrome/Chromium: chrome://extensions)"
+  echo "  3. Type '/browser' again to minimize/hide the browser window in the background."
+  echo "  4. Note on '/browser' hide/show on Linux:"
+  echo "     Requires an X11 session (or XWayland DISPLAY) with 'xdotool' or 'wmctrl' installed."
+else
+  chmod +x "$ROOT/install.sh" "$ROOT"/scripts/mac/*.sh "$ROOT/启动-Gemini网页CLI.command" "$ROOT/停止全部.command" 2>/dev/null || true
+
+  # Best-effort clear Gatekeeper quarantine flag so Finder double-click works smoothly
+  if command -v xattr >/dev/null 2>&1; then
+    xattr -d com.apple.quarantine "$ROOT/install.sh" "$ROOT"/scripts/mac/*.sh "$ROOT/启动-Gemini网页CLI.command" "$ROOT/停止全部.command" 2>/dev/null || true
+  fi
+
+  if [[ "$CREATE_DESKTOP_SHORTCUT" -eq 1 ]]; then
+    DESKTOP_DIR="$HOME/Desktop"
+    mkdir -p "$DESKTOP_DIR"
+    SHORTCUT_PATH="$DESKTOP_DIR/Gemini-Web-CLI.command"
+    cat >"$SHORTCUT_PATH" <<EOF
 #!/usr/bin/env bash
 export PATH="/opt/homebrew/bin:/usr/local/bin:\${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
 cd "$ROOT"
 exec bash "./scripts/mac/launch-all.sh" "\$@"
 EOF
-  chmod +x "$SHORTCUT_PATH"
-  if command -v xattr >/dev/null 2>&1; then
-    xattr -d com.apple.quarantine "$SHORTCUT_PATH" 2>/dev/null || true
+    chmod +x "$SHORTCUT_PATH"
+    if command -v xattr >/dev/null 2>&1; then
+      xattr -d com.apple.quarantine "$SHORTCUT_PATH" 2>/dev/null || true
+    fi
+    echo "[Install] Created Desktop shortcut: $SHORTCUT_PATH"
   fi
-  echo "[Install] Created Desktop shortcut: $SHORTCUT_PATH"
-fi
 
-echo ""
-echo "[Install] Done! Next steps (macOS):"
-echo "  1. Start via './scripts/mac/launch-all.sh' or double-click '启动-Gemini网页CLI.command' in Finder."
-echo "  2. On first run, type '/browser' in the CLI to bring up the dedicated Edge/Chrome window,"
-echo "     sign into https://gemini.google.com/app, and load the unpacked extension at:"
-echo "     $ROOT/extension"
-echo "     (Edge: edge://extensions -> Developer Mode -> Load unpacked; Chrome 137+: chrome://extensions)"
-echo "  3. Type '/browser' again to hide the browser window in the background (Dock icon stays visible on macOS)."
-echo "  4. Note on '/browser' hide/show on macOS:"
-echo "     Grant Accessibility & Automation (System Events) permissions if prompted:"
-echo "     System Settings -> Privacy & Security -> Accessibility / Automation."
+  echo ""
+  echo "[Install] Done! Next steps (macOS):"
+  echo "  1. Start via './scripts/mac/launch-all.sh' or double-click '启动-Gemini网页CLI.command' in Finder."
+  echo "  2. On first run, type '/browser' in the CLI to bring up the dedicated Edge/Chrome window,"
+  echo "     sign into https://gemini.google.com/app, and load the unpacked extension at:"
+  echo "     $ROOT/extension"
+  echo "     (Edge: edge://extensions -> Developer Mode -> Load unpacked; Chrome 137+: chrome://extensions)"
+  echo "  3. Type '/browser' again to hide the browser window in the background (Dock icon stays visible on macOS)."
+  echo "  4. Note on '/browser' hide/show on macOS:"
+  echo "     Grant Accessibility & Automation (System Events) permissions if prompted:"
+  echo "     System Settings -> Privacy & Security -> Accessibility / Automation."
+fi

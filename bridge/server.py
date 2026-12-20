@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -2456,6 +2457,26 @@ async def api_switch_profile(request: Request) -> JSONResponse:
                 launched = True
             except Exception as exc:
                 logger.warning("Failed to launch switch-profile.sh: %s", exc)
+    elif launch_browser and sys.platform.startswith("linux"):
+        switch_script = PROJECT_ROOT / "scripts" / "linux" / "switch-profile.sh"
+        if switch_script.exists():
+            try:
+                subprocess.Popen(
+                    [
+                        "bash",
+                        str(switch_script),
+                        "--profile",
+                        profile_id,
+                        "--skip-config-write",
+                    ],
+                    cwd=str(PROJECT_ROOT),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                launched = True
+            except Exception as exc:
+                logger.warning("Failed to launch switch-profile.sh: %s", exc)
     else:
         switch_script = PROJECT_ROOT / "scripts" / "Switch-Profile.ps1"
         if launch_browser and switch_script.exists():
@@ -2679,9 +2700,145 @@ return "PROCS=" & matchedProcs & ";COUNT=" & winCount & ";HIDDEN=" & hiddenNow
     }
 
 
+def _control_linux_browser_visibility(profile_dir: str, action: str) -> Dict[str, Any]:
+    """Hide/show/toggle dedicated Gemini browser windows on Linux (X11 via xdotool or wmctrl)."""
+    from bridge.mac_proc import list_macos_browser_pids
+
+    pids = list_macos_browser_pids(profile_dir=Path(profile_dir))
+    if not pids:
+        return {
+            "ok": False,
+            "windows": 0,
+            "hidden": False,
+            "error": "No matching Gemini browser process found for the active profile.",
+        }
+
+    wayland_display = os.environ.get("WAYLAND_DISPLAY", "").strip()
+    x_display = os.environ.get("DISPLAY", "").strip()
+    if wayland_display and not x_display:
+        return {
+            "ok": False,
+            "windows": 0,
+            "hidden": False,
+            "error": "Window visibility control is not supported on pure Wayland sessions without an X11 DISPLAY.",
+        }
+
+    xdotool_bin = shutil.which("xdotool")
+    wmctrl_bin = shutil.which("wmctrl")
+    if not xdotool_bin and not wmctrl_bin:
+        return {
+            "ok": False,
+            "windows": 0,
+            "hidden": False,
+            "error": "Neither xdotool nor wmctrl is installed. Install xdotool or wmctrl to control browser visibility on X11.",
+        }
+
+    if xdotool_bin:
+        wids: List[str] = []
+        seen: set[str] = set()
+        for pid in pids:
+            try:
+                proc = subprocess.run(
+                    [xdotool_bin, "search", "--pid", str(pid)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+            except Exception as exc:
+                return {"ok": False, "windows": 0, "hidden": False, "error": str(exc)}
+            for line in (proc.stdout or "").splitlines():
+                wid = line.strip()
+                if wid and wid not in seen:
+                    seen.add(wid)
+                    wids.append(wid)
+
+        if not wids:
+            return {
+                "ok": False,
+                "windows": 0,
+                "hidden": False,
+                "error": "Browser process is running, but no controllable X11 window was found.",
+            }
+
+        resolved_action = action
+        if action == "toggle":
+            xprop_bin = shutil.which("xprop")
+            is_hidden = False
+            if xprop_bin:
+                try:
+                    xp = subprocess.run(
+                        [xprop_bin, "-id", wids[0], "_NET_WM_STATE"],
+                        capture_output=True,
+                        text=True,
+                        timeout=3,
+                    )
+                    if "_NET_WM_STATE_HIDDEN" in (xp.stdout or ""):
+                        is_hidden = True
+                except Exception:
+                    pass
+            resolved_action = "show" if is_hidden else "hide"
+
+        for wid in wids:
+            try:
+                if resolved_action == "hide":
+                    subprocess.run([xdotool_bin, "windowminimize", wid], capture_output=True, text=True, timeout=5)
+                else:
+                    subprocess.run([xdotool_bin, "windowmap", wid], capture_output=True, text=True, timeout=5)
+                    subprocess.run([xdotool_bin, "windowactivate", wid], capture_output=True, text=True, timeout=5)
+            except Exception as exc:
+                return {"ok": False, "windows": 0, "hidden": False, "error": str(exc)}
+
+        return {
+            "ok": True,
+            "windows": len(wids),
+            "hidden": resolved_action == "hide",
+            "error": "",
+        }
+
+    # Fallback: wmctrl
+    assert wmctrl_bin is not None
+    try:
+        proc = subprocess.run([wmctrl_bin, "-lp"], capture_output=True, text=True, timeout=5)
+    except Exception as exc:
+        return {"ok": False, "windows": 0, "hidden": False, "error": str(exc)}
+
+    pid_set = set(pids)
+    wids = []
+    for line in (proc.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[2].isdigit() and int(parts[2]) in pid_set:
+            wids.append(parts[0])
+
+    if not wids:
+        return {
+            "ok": False,
+            "windows": 0,
+            "hidden": False,
+            "error": "Browser process is running, but no controllable X11 window was found.",
+        }
+
+    resolved_action = "hide" if action == "toggle" else action
+    for wid in wids:
+        try:
+            if resolved_action == "hide":
+                subprocess.run([wmctrl_bin, "-i", "-r", wid, "-b", "add,hidden"], capture_output=True, text=True, timeout=5)
+            else:
+                subprocess.run([wmctrl_bin, "-i", "-r", wid, "-b", "remove,hidden"], capture_output=True, text=True, timeout=5)
+                subprocess.run([wmctrl_bin, "-i", "-a", wid], capture_output=True, text=True, timeout=5)
+        except Exception as exc:
+            return {"ok": False, "windows": 0, "hidden": False, "error": str(exc)}
+
+    return {
+        "ok": True,
+        "windows": len(wids),
+        "hidden": resolved_action == "hide",
+        "error": "",
+    }
+
+
 @app.post("/api/browser/visibility")
 async def api_browser_visibility(request: Request) -> JSONResponse:
-    """Hide or show the dedicated Gemini Engine browser window (Win32 on Windows, AppleScript on macOS)."""
+    """Hide or show the dedicated Gemini Engine browser window (Win32 on Windows, AppleScript on macOS, X11 on Linux)."""
     body = await request.json() if request.headers.get("content-length") else {}
     action = str(body.get("action") or "toggle").lower()
     if action not in {"hide", "show", "toggle"}:
@@ -2695,8 +2852,11 @@ async def api_browser_visibility(request: Request) -> JSONResponse:
     if sys.platform == "darwin":
         return JSONResponse(await asyncio.to_thread(_control_macos_browser_visibility, profile_dir, action))
 
+    if sys.platform.startswith("linux"):
+        return JSONResponse(await asyncio.to_thread(_control_linux_browser_visibility, profile_dir, action))
+
     if os.name != "nt":
-        return JSONResponse({"ok": False, "windows": 0, "hidden": False, "error": "Window visibility control is supported on Windows and macOS only."})
+        return JSONResponse({"ok": False, "windows": 0, "hidden": False, "error": "Window visibility control is supported on Windows, macOS, and Linux (X11) only."})
 
     # Find top-level windows belonging to msedge/chrome processes launched with this profile dir
     ps_code = f"""
