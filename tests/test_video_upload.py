@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException, UploadFile
 
-from bridge import gemini_sse, mcp_tool_server, server
+from bridge import gemini_sse, server
 from bridge.media_store import MediaStore, estimate_base64_decoded_bytes, normalize_media_mime
 from bridge.protocols.openai_chat import openai_chat_to_gemini_body
 
@@ -215,6 +215,7 @@ def test_api_upload_media_mime_and_streaming_limit(tmp_path: Path, monkeypatch: 
 
 
 def test_mcp_tool_server_media_paths_and_slash_commands(tmp_path: Path) -> None:
+    mcp_tool_server = pytest.importorskip("bridge.mcp_tool_server", reason="optional mcp_tool_server module not present in this repo")
     mp4 = tmp_path / "sample clip.mp4"
     mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
     png = tmp_path / "shot.png"

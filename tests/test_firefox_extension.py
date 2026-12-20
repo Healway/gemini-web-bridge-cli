@@ -2,6 +2,7 @@
 
 import json
 import os
+import pytest
 import re
 import subprocess
 import tempfile
@@ -76,6 +77,7 @@ def test_background_js_syntax():
         assert res.returncode == 0, f"Syntax error in {js_path}: {res.stderr}"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell script execution test")
 def test_build_firefox_ext_script():
     assert BUILD_SCRIPT.is_file(), "scripts/build-firefox-ext.sh must exist"
     assert os.access(BUILD_SCRIPT, os.X_OK), "scripts/build-firefox-ext.sh must be executable"

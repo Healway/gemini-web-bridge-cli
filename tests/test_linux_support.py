@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -269,6 +270,7 @@ def test_launch_companion_ui_linux_script_and_xdg_fallback(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX bash path test")
 def test_linux_shell_scripts_bash_syntax() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     scripts = [repo_root / "install.sh", *sorted((repo_root / "scripts" / "linux").glob("*.sh"))]

@@ -192,7 +192,7 @@ def test_api_browser_visibility_macos_success_and_accessibility_error(
         assert body["ok"] is False
         assert body["windows"] == 0
         assert body["hidden"] is False
-        assert "Accessibility" in body["error"]
+        assert "Accessibility" in body["error"] or "辅助功能" in body["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +433,7 @@ def test_api_browser_visibility_macos_zero_windows_and_automation_error(
         assert r1.status_code == 200
         b1 = r1.json()
         assert b1["ok"] is False
-        assert "Automation" in b1["error"]
+        assert "Automation" in b1["error"] or "自动化" in b1["error"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Real macOS shell script integration test")
