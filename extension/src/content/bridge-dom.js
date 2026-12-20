@@ -980,7 +980,7 @@
 
   function countAttachmentPreviews() {
     const previews = document.querySelectorAll(
-      'uploader-file-preview, .file-preview, .image-preview, .attachment-preview, [data-test-id="file-preview"], .input-area-container img[src^="blob:"], .input-area-container img[src^="data:"]'
+      'uploader-file-preview, .file-preview, .image-preview, .attachment-preview, [data-test-id="file-preview"], .input-area-container img[src^="blob:"], .input-area-container img[src^="data:"], .input-area-container video[src^="blob:"], .input-area-container .file-chip, .input-area-container [data-test-id="file-chip"]'
     );
     let count = 0;
     for (const el of previews) {
@@ -989,8 +989,10 @@
     return count;
   }
 
-  function hasUploadSpinner() {
-    const area = document.querySelector('input-area-v2, .input-area-container, form') || document;
+  function hasUploadSpinner(editor) {
+    const area = (editor && editor.closest && editor.closest('input-area-v2, .input-area-container, form'))
+      || document.querySelector('input-area-v2, .input-area-container')
+      || document;
     const spinners = area.querySelectorAll('mat-progress-spinner, mat-progress-bar, [role="progressbar"], .uploading');
     for (const sp of spinners) {
       if (isVisible(sp)) return true;
@@ -1000,7 +1002,15 @@
 
   async function attachImages(editor, images, turnId) {
     if (!Array.isArray(images) || !images.length) return true;
-    sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'uploading', detail: 'Attaching ' + images.length + ' image(s)...' });
+    const hasVideo = images.some(function (im) {
+      return String((im && im.mimeType) || '').toLowerCase().startsWith('video/');
+    });
+    sendBridgeEvent({
+      type: 'TURN_STAGE',
+      turnId: turnId,
+      stage: 'uploading',
+      detail: 'Attaching ' + images.length + (hasVideo ? ' media file(s)...' : ' image(s)...')
+    });
 
     const beforeCount = countAttachmentPreviews();
     const dt = new DataTransfer();
@@ -1008,49 +1018,92 @@
       dt.items.add(base64ToFile(images[i], i + 1));
     }
 
-    editor.focus();
-    const pasteEvt = new ClipboardEvent('paste', {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: dt
-    });
-    editor.dispatchEvent(pasteEvt);
-
-    // Wait up to 2s for preview to appear
-    let appeared = false;
-    const pasteDeadline = Date.now() + 2000;
-    while (Date.now() < pasteDeadline) {
-      if (countAttachmentPreviews() > beforeCount) {
-        appeared = true;
-        break;
-      }
-      await sleep(150);
-    }
-
-    // Fallback: <input type="file">
-    if (!appeared) {
+    async function tryFileInput() {
       const fileInputs = document.querySelectorAll('input[type="file"]');
       for (const inp of fileInputs) {
         try {
           inp.files = dt.files;
           inp.dispatchEvent(new Event('change', { bubbles: true }));
-          appeared = true;
-          break;
+          const inputDeadline = Date.now() + 2500;
+          while (Date.now() < inputDeadline) {
+            if (countAttachmentPreviews() > beforeCount || hasUploadSpinner(editor)) {
+              return true;
+            }
+            await sleep(150);
+          }
         } catch (e) { /* try next */ }
       }
+      return false;
     }
 
-    // Wait up to 20s for previews to settle and upload spinners to finish
-    const uploadDeadline = Date.now() + 20000;
-    await sleep(400);
+    async function tryPaste() {
+      editor.focus();
+      const pasteEvt = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt
+      });
+      editor.dispatchEvent(pasteEvt);
+      const pasteDeadline = Date.now() + 2000;
+      while (Date.now() < pasteDeadline) {
+        if (countAttachmentPreviews() > beforeCount || hasUploadSpinner(editor)) {
+          return true;
+        }
+        await sleep(150);
+      }
+      return false;
+    }
+
+    async function tryDrop() {
+      const dropTarget = editor.closest('input-area-v2, .input-area-container, form') || editor;
+      try {
+        const dropEvt = new DragEvent('drop', {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt
+        });
+        dropTarget.dispatchEvent(dropEvt);
+        const dropDeadline = Date.now() + 2500;
+        while (Date.now() < dropDeadline) {
+          if (countAttachmentPreviews() > beforeCount || hasUploadSpinner(editor)) {
+            return true;
+          }
+          await sleep(150);
+        }
+      } catch (e) { /* ignore */ }
+      return false;
+    }
+
+    let appeared = false;
+    if (hasVideo) {
+      // Videos (.mp4/.webm) are typically ignored by paste handlers; prefer file input, then drop, then paste.
+      appeared = await tryFileInput();
+      if (!appeared) appeared = await tryDrop();
+      if (!appeared) appeared = await tryPaste();
+    } else {
+      appeared = await tryPaste();
+      if (!appeared) appeared = await tryFileInput();
+      if (!appeared) appeared = await tryDrop();
+    }
+
+    if (!appeared) {
+      return false;
+    }
+
+    // Wait for previews to settle and upload spinners to finish (videos need more time to upload/process)
+    const uploadDeadline = Date.now() + (hasVideo ? 75000 : 25000);
+    await sleep(hasVideo ? 1200 : 400);
     while (Date.now() < uploadDeadline) {
-      if (!hasUploadSpinner() && (countAttachmentPreviews() > beforeCount || !appeared)) {
-        break;
+      if (!hasUploadSpinner(editor) && countAttachmentPreviews() > beforeCount) {
+        // Brief stability check in case spinner appears right after preview mounts
+        await sleep(hasVideo ? 600 : 300);
+        if (!hasUploadSpinner(editor) && countAttachmentPreviews() > beforeCount) {
+          return true;
+        }
       }
       await sleep(250);
     }
-    await sleep(300);
-    return true;
+    return !hasUploadSpinner(editor) && countAttachmentPreviews() > beforeCount;
   }
 
   /* -------------------------------------------- HTML-to-Markdown Engine */
@@ -1673,7 +1726,7 @@
         }
         const composerRoot = editor.closest('form, .input-area-container, rich-textarea, [class*="input-area"]') || editor.parentElement;
         if (payload.disallowAttachments && composerRoot) {
-          const att = composerRoot.querySelector('img[src^="blob:"], img[src^="data:"], [data-test-id*="attachment"], .file-preview, .attachment-chip');
+          const att = composerRoot.querySelector('img[src^="blob:"], img[src^="data:"], video[src^="blob:"], video[src^="data:"], [data-test-id*="attachment"], .file-preview, .attachment-chip');
           if (att) {
             turnState.emitError('composer_dirty', 'Gemini composer contains pre-existing attachments on text-only guarded turn.');
             return;
@@ -1708,10 +1761,14 @@
       }
       if (turnState.cancelled) return;
 
-      // 1) Attach outbound images (if any)
+      // 1) Attach outbound media (if any)
       if (images.length) {
-        await attachImages(editor, images, turnId);
+        const attachedOk = await attachImages(editor, images, turnId);
         if (turnState.cancelled) return;
+        if (!attachedOk) {
+          turnState.emitError('upload_failed', 'Failed to attach media file(s) to Gemini composer (upload did not complete).');
+          return;
+        }
       }
 
       // 2) Clear editor & inject @chip MCP prefix if active
@@ -1756,13 +1813,20 @@
       }
       sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'sending' });
 
-      // 4) Click Send (or fallback Enter)
+      // 4) Click Send (or fallback Enter); for video attachments, wait for upload spinner to clear & Send to become enabled
+      const turnHasVideo = images.some(function (im) {
+        return String((im && im.mimeType) || '').toLowerCase().startsWith('video/');
+      });
       let sent = false;
-      const sendDeadline = Date.now() + 5000;
+      const sendDeadline = Date.now() + (turnHasVideo ? 35000 : 5000);
       while (Date.now() < sendDeadline) {
         if (turnState.cancelled) {
           try { clearEditor(editor); } catch (e) {}
           return;
+        }
+        if (turnHasVideo && hasUploadSpinner(editor)) {
+          await sleep(250);
+          continue;
         }
         const sendBtn = findSendButton();
         if (sendBtn) {
@@ -2208,7 +2272,11 @@
             return;
           }
           const imgs = (msg.payload && msg.payload.images) || [];
-          await attachImages(editor, imgs, 'upload_' + Date.now());
+          const ok = await attachImages(editor, imgs, 'upload_' + Date.now());
+          if (!ok) {
+            sendResponse({ ok: false, error: 'Failed to attach media file(s) to Gemini composer.' });
+            return;
+          }
           sendResponse({ ok: true });
         } catch (e) {
           sendResponse({ ok: false, error: String(e && e.message || e) });

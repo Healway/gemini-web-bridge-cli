@@ -448,24 +448,34 @@
     items.slice(0, 18).forEach((item) => {
       const card = document.createElement('div');
       card.className = 'media-item';
-      const img = document.createElement('img');
-      img.src = item.http_url;
-      img.alt = item.filename;
-      img.title = item.path;
-      img.onclick = () => api('/api/media/open', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: item.filename }),
-      }).catch(() => window.open(item.http_url, '_blank'));
+      const isVideo = String(item.mime_type || '').toLowerCase().startsWith('video/');
+      const mediaEl = document.createElement(isVideo ? 'video' : 'img');
+      mediaEl.src = item.http_url;
+      mediaEl.title = item.path;
+      if (isVideo) {
+        mediaEl.controls = true;
+        mediaEl.muted = true;
+        mediaEl.preload = 'metadata';
+        mediaEl.style.width = '100%';
+        mediaEl.style.maxHeight = '120px';
+      } else {
+        mediaEl.alt = item.filename;
+        mediaEl.onclick = () => api('/api/media/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: item.filename }),
+        }).catch(() => window.open(item.http_url, '_blank'));
+      }
 
       const acts = document.createElement('div');
       acts.className = 'media-actions';
 
+      const tagPrefix = isVideo ? '@video' : '@img';
       const btnImg = document.createElement('button');
       btnImg.className = 'btn';
-      btnImg.textContent = '@img';
+      btnImg.textContent = tagPrefix;
       btnImg.onclick = () => {
-        const d = item.path.includes(' ') ? `@img:"${item.path}"` : `@img:${item.path}`;
+        const d = item.path.includes(' ') ? `${tagPrefix}:"${item.path}"` : `${tagPrefix}:${item.path}`;
         navigator.clipboard.writeText(d).then(() => showToast(tr('copied') + d));
       };
 
@@ -478,7 +488,7 @@
 
       acts.appendChild(btnImg);
       acts.appendChild(btnLink);
-      card.appendChild(img);
+      card.appendChild(mediaEl);
       card.appendChild(acts);
       grid.appendChild(card);
     });

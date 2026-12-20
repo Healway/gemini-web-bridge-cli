@@ -981,11 +981,17 @@ _GUARDED_MCP_KEYS = frozenset(
     }
 )
 
-_ALLOWED_INLINE_IMAGE_MIMES = frozenset(
-    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+from bridge.media_store import (
+    ALLOWED_IMAGE_MIMES as _ALLOWED_INLINE_IMAGE_MIMES,
+    ALLOWED_MEDIA_MIMES as _ALLOWED_INLINE_MEDIA_MIMES,
+    ALLOWED_VIDEO_MIMES as _ALLOWED_INLINE_VIDEO_MIMES,
+    MAX_INLINE_IMAGE_BYTES as _MAX_INLINE_IMAGE_BYTES,
+    MAX_LOCAL_VIDEO_BYTES as _MAX_INLINE_VIDEO_BYTES,
+    MAX_TURN_MEDIA_COUNT as _MAX_INLINE_IMAGES,
+    MAX_TURN_TOTAL_MEDIA_BYTES as _MAX_TURN_TOTAL_MEDIA_BYTES,
+    estimate_base64_decoded_bytes as _estimate_base64_decoded_bytes,
+    normalize_media_mime as _normalize_media_mime,
 )
-_MAX_INLINE_IMAGES = 4
-_MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def _parse_guarded_mcp_options(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1045,30 +1051,52 @@ def _parse_guarded_mcp_options(body: Dict[str, Any]) -> Optional[Dict[str, Any]]
                 status_code=400,
                 detail=f"Field 'x_inline_images' accepts at most {_MAX_INLINE_IMAGES} images.",
             )
+        total_decoded_bytes = 0
         for idx, item in enumerate(raw_imgs):
             if not isinstance(item, dict):
                 raise HTTPException(status_code=400, detail=f"x_inline_images[{idx}] must be an object.")
-            mime = str(item.get("mimeType") or item.get("mime_type") or "").strip().lower()
-            if mime not in _ALLOWED_INLINE_IMAGE_MIMES:
+            raw_mime = str(item.get("mimeType") or item.get("mime_type") or "").strip().lower()
+            mime = _normalize_media_mime(raw_mime)
+            if not mime or mime not in _ALLOWED_INLINE_MEDIA_MIMES:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"x_inline_images[{idx}] has unsupported mimeType '{mime}'.",
+                    detail=f"x_inline_images[{idx}] has unsupported mimeType '{raw_mime}'.",
                 )
             b64_data = item.get("dataBase64") or item.get("data_base64")
             if not isinstance(b64_data, str) or not b64_data.strip():
                 raise HTTPException(status_code=400, detail=f"x_inline_images[{idx}] missing dataBase64.")
             b64_clean = b64_data.strip()
+            max_bytes = _MAX_INLINE_VIDEO_BYTES if mime in _ALLOWED_INLINE_VIDEO_MIMES else _MAX_INLINE_IMAGE_BYTES
+            est_bytes = _estimate_base64_decoded_bytes(b64_clean)
+            if est_bytes <= 0 or est_bytes > max_bytes:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"x_inline_images[{idx}] exceeds {max_bytes} byte limit or is empty.",
+                )
+            if total_decoded_bytes + est_bytes > _MAX_TURN_TOTAL_MEDIA_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"x_inline_images total size exceeds {_MAX_TURN_TOTAL_MEDIA_BYTES} byte turn limit.",
+                )
             try:
                 decoded = base64.b64decode(b64_clean, validate=True)
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"x_inline_images[{idx}] invalid base64: {exc}") from exc
-            if not decoded or len(decoded) > _MAX_INLINE_IMAGE_BYTES:
+            if not decoded or len(decoded) > max_bytes:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"x_inline_images[{idx}] exceeds {_MAX_INLINE_IMAGE_BYTES} byte limit or is empty.",
+                    detail=f"x_inline_images[{idx}] exceeds {max_bytes} byte limit or is empty.",
                 )
-            raw_fname = str(item.get("filename") or f"image_{idx + 1}.png").strip()
-            safe_fname = Path(raw_fname).name[:120] or f"image_{idx + 1}.png"
+            total_decoded_bytes += len(decoded)
+            if total_decoded_bytes > _MAX_TURN_TOTAL_MEDIA_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"x_inline_images total size exceeds {_MAX_TURN_TOTAL_MEDIA_BYTES} byte turn limit.",
+                )
+            default_ext = "mp4" if mime == "video/mp4" else ("webm" if mime == "video/webm" else "png")
+            default_prefix = "video" if mime in _ALLOWED_INLINE_VIDEO_MIMES else "image"
+            raw_fname = str(item.get("filename") or f"{default_prefix}_{idx + 1}.{default_ext}").strip()
+            safe_fname = Path(raw_fname).name[:120] or f"{default_prefix}_{idx + 1}.{default_ext}"
             inline_images.append(
                 {
                     "mimeType": mime,
@@ -1299,7 +1327,7 @@ async def stream_turn_chunks(
     logger.info("Extracted latest user text (len=%d)", len(parsed.text))
 
     if parsed.image_errors:
-        err_md = "**Image attachment error:**\n" + "\n".join(f"- {e}" for e in parsed.image_errors)
+        err_md = "**Media attachment error:**\n" + "\n".join(f"- {e}" for e in parsed.image_errors)
         yield build_gemini_chunk(err_md, finish_reason="STOP", model_version=model_alias)
         return
 
@@ -2903,10 +2931,31 @@ async def api_upload_media(
     file: UploadFile = File(...),
     inject: bool = Form(True),
 ) -> JSONResponse:
-    raw = await file.read()
+    mime = _normalize_media_mime(file.content_type, file.filename or "")
+    if not mime:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported media type. Allowed: PNG, JPEG, WebP, GIF, MP4, WebM.",
+        )
+    is_video = mime in _ALLOWED_INLINE_VIDEO_MIMES
+    max_bytes = _MAX_INLINE_VIDEO_BYTES if is_video else _MAX_INLINE_IMAGE_BYTES
+    chunks: List[bytes] = []
+    total_read = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > max_bytes:
+            kind = "Video" if is_video else "Image"
+            raise HTTPException(
+                status_code=400,
+                detail=f"{kind} exceeds {max_bytes} byte limit.",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     if not raw:
         raise HTTPException(status_code=400, detail="Empty upload.")
-    mime = file.content_type or "image/png"
     rec = state.media_store.save_bytes(raw, mime_type=mime, source="upload", alt=file.filename or "upload")
     await state.broadcast_companion({"type": "MEDIA_ADDED", "item": rec})
 
@@ -2928,7 +2977,7 @@ async def api_upload_media(
                             }
                         ],
                     },
-                    timeout_s=25.0,
+                    timeout_s=105.0 if is_video else 25.0,
                 )
                 injected = bool(resp.get("ok"))
                 inject_error = str(resp.get("error") or "")
@@ -2938,7 +2987,8 @@ async def api_upload_media(
             inject_error = "Extension not connected."
 
     path_str = rec["path"]
-    directive = f'@img:"{path_str}"' if " " in path_str else f"@img:{path_str}"
+    tag = "@video" if is_video else "@img"
+    directive = f'{tag}:"{path_str}"' if " " in path_str else f"{tag}:{path_str}"
     return JSONResponse(
         {
             "ok": True,

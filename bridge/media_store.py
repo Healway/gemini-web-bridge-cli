@@ -15,7 +15,50 @@ MIME_TO_EXT = {
     "image/jpg": ".jpg",
     "image/webp": ".webp",
     "image/gif": ".gif",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
 }
+EXT_TO_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+}
+ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+ALLOWED_VIDEO_MIMES = frozenset({"video/mp4", "video/webm"})
+ALLOWED_MEDIA_MIMES = ALLOWED_IMAGE_MIMES | ALLOWED_VIDEO_MIMES
+MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_LOCAL_VIDEO_BYTES = 25 * 1024 * 1024
+MAX_TURN_MEDIA_COUNT = 4
+MAX_TURN_TOTAL_MEDIA_BYTES = 30 * 1024 * 1024
+_ALLOWED_DISK_EXTS = set(MIME_TO_EXT.values()) | {".jpeg"}
+
+
+def normalize_media_mime(mime_type: Optional[str], filename: str = "") -> Optional[str]:
+    """Return canonical allowed MIME type or None if unsupported."""
+    raw = (mime_type or "").split(";")[0].strip().lower()
+    if raw == "image/jpg":
+        raw = "image/jpeg"
+    if raw in ALLOWED_MEDIA_MIMES:
+        return raw
+    if filename:
+        ext = Path(filename).suffix.lower()
+        mapped = EXT_TO_MIME.get(ext)
+        if mapped in ALLOWED_MEDIA_MIMES:
+            return mapped
+    return None
+
+
+def estimate_base64_decoded_bytes(b64_str: str) -> int:
+    """Estimate decoded byte length of a base64 string without allocating decoded bytes."""
+    s = "".join(b64_str.split())
+    if not s:
+        return 0
+    pad = 2 if s.endswith("==") else (1 if s.endswith("=") else 0)
+    return max(0, (len(s) * 3) // 4 - pad)
 
 
 class MediaStore:
@@ -39,7 +82,7 @@ class MediaStore:
         for p in sorted(self.media_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
             if not p.is_file() or p.name.startswith("_"):
                 continue
-            if p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            if p.suffix.lower() not in _ALLOWED_DISK_EXTS:
                 continue
             items.append(self._build_record(p, source="disk", alt=p.stem))
         return items
@@ -63,7 +106,12 @@ class MediaStore:
         return f"{base}_{int(datetime.now().timestamp() * 1000)}{ext}"
 
     def _build_record(self, path: Path, source: str, alt: str = "", mime_type: Optional[str] = None) -> Dict[str, Any]:
-        mime = mime_type or mimetypes.guess_type(str(path))[0] or "image/png"
+        mime = (
+            mime_type
+            or EXT_TO_MIME.get(path.suffix.lower())
+            or mimetypes.guess_type(str(path))[0]
+            or "image/png"
+        )
         abs_posix = path.resolve().as_posix()
         file_url = f"file:///{abs_posix}"
         return {
@@ -103,11 +151,14 @@ class MediaStore:
         source: str = "upload",
         alt: str = "",
     ) -> Dict[str, Any]:
-        ext = MIME_TO_EXT.get(mime_type.lower().split(";")[0].strip(), ".png")
+        norm_mime = normalize_media_mime(mime_type, alt)
+        if not norm_mime:
+            raise ValueError(f"Unsupported media MIME type: {mime_type!r}")
+        ext = MIME_TO_EXT[norm_mime]
         filename = self._next_filename(ext, prefix="up_")
         dest = self.media_dir / filename
         dest.write_bytes(raw_bytes)
-        rec = self._build_record(dest, source=source, alt=alt, mime_type=mime_type)
+        rec = self._build_record(dest, source=source, alt=alt, mime_type=norm_mime)
         self._items.insert(0, rec)
         self._save_index()
         return rec
