@@ -266,6 +266,7 @@ def print_help(console: Console) -> None:
     tbl.add_row('@file:<path>', '注入本地源码文件上下文 (无需 MCP，含空格请加引号)')
     tbl.add_row('@git', '注入当前仓库 git status + git diff 上下文 (无需 MCP)')
     tbl.add_row('@img:<path>', '附加本地图片 (含空格加引号，如 @img:"D:\\a b\\1.png" 或 @img:"/Users/you/a b/1.png")')
+    tbl.add_row('@video:<path>', '附加本地视频 (.mp4/.webm，≤25 MB，如 @video:"D:\\clips\\demo.mp4"；@media: 通用)')
     tbl.add_row('?', '随时呼出本新手指南与核心指令提示框')
     console.print(tbl)
 

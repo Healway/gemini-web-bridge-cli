@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from bridge.gemini_sse import DEFAULT_MODELS
 
-_DATA_URI_RE = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL | re.IGNORECASE)
+_DATA_URI_RE = re.compile(r"^data:((?:image|video)/[a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL | re.IGNORECASE)
 
 
 def _convert_content_to_gemini_parts(content: Any) -> List[Dict[str, Any]]:
@@ -39,9 +39,11 @@ def _convert_content_to_gemini_parts(content: Any) -> List[Dict[str, Any]]:
             itype = str(item.get("type") or "").lower()
             if itype in {"text", "input_text"} and isinstance(item.get("text"), str):
                 parts.append({"text": item["text"]})
-            elif itype in {"image_url", "input_image"}:
-                img_obj = item.get("image_url")
-                url = img_obj.get("url") if isinstance(img_obj, dict) else (img_obj if isinstance(img_obj, str) else "")
+            elif itype in {"image_url", "input_image", "video_url", "input_video"}:
+                media_obj = item.get("image_url") if item.get("image_url") is not None else item.get("video_url")
+                if media_obj is None:
+                    media_obj = item.get("url")
+                url = media_obj.get("url") if isinstance(media_obj, dict) else (media_obj if isinstance(media_obj, str) else "")
                 if isinstance(url, str):
                     m = _DATA_URI_RE.match(url.strip())
                     if m:

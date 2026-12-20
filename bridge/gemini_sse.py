@@ -12,8 +12,22 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from bridge.features.context_inject import LOCAL_CONTEXT_SEPARATOR
+from bridge.media_store import (
+    ALLOWED_VIDEO_MIMES,
+    EXT_TO_MIME,
+    MAX_INLINE_IMAGE_BYTES,
+    MAX_LOCAL_VIDEO_BYTES,
+    MAX_TURN_MEDIA_COUNT,
+    MAX_TURN_TOTAL_MEDIA_BYTES,
+    MIME_TO_EXT,
+    estimate_base64_decoded_bytes,
+    normalize_media_mime,
+)
 
 SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+SUPPORTED_VIDEO_EXTS = {".mp4", ".webm"}
+SUPPORTED_MEDIA_EXTS = SUPPORTED_IMAGE_EXTS | SUPPORTED_VIDEO_EXTS
+_EXPLICIT_MIME_BY_EXT = EXT_TO_MIME
 
 # Model aliases exposed on GET /v1beta/models so agy --model <alias> always resolves cleanly
 DEFAULT_MODELS: List[Dict[str, Any]] = [
@@ -73,7 +87,8 @@ DEFAULT_MODELS: List[Dict[str, Any]] = [
     },
 ]
 
-_IMG_DIRECTIVE_RE = re.compile(r'@img:(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\])+))')
+_MEDIA_DIRECTIVE_RE = re.compile(r'@(img|video|media):(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\])+))')
+_IMG_DIRECTIVE_RE = _MEDIA_DIRECTIVE_RE
 _POSIX_SHELL_UNESCAPE_RE = re.compile(r'\\([ \t\'"()\[\]&;<>|*?$`!])')
 _CJK_RE = re.compile(r"[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
@@ -122,20 +137,32 @@ class SlashDirective:
     arg: str
 
 
-def parse_img_directives(text: str) -> Tuple[str, List[Dict[str, Any]], List[str]]:
-    """Extract repeatable @img:<path> or @img:\"<path>\" directives and load local image bytes."""
+def parse_img_directives(
+    text: str,
+    *,
+    existing_count: int = 0,
+    existing_bytes: int = 0,
+) -> Tuple[str, List[Dict[str, Any]], List[str]]:
+    """Extract repeatable @img:<path>, @video:<path>, or @media:<path> directives and load local media bytes."""
     images: List[Dict[str, Any]] = []
     errors: List[str] = []
+    total_bytes = max(0, existing_bytes)
 
     def _replace(match: re.Match[str]) -> str:
-        quoted = match.group(1) or match.group(2)
-        unquoted = match.group(3)
+        nonlocal total_bytes
+        tag = (match.group(1) or "img").lower()
+        quoted = match.group(2) or match.group(3)
+        unquoted = match.group(4)
         raw_path = (quoted or unquoted or "").strip()
         if not raw_path:
             return ""
+        label = "Video" if tag == "video" else ("Media" if tag == "media" else "Image")
+        if existing_count + len(images) >= MAX_TURN_MEDIA_COUNT:
+            errors.append(f"Too many media attachments (max {MAX_TURN_MEDIA_COUNT} per turn): `{raw_path}`")
+            return ""
         expanded_path = expanduser(raw_path)
         if raw_path.startswith("~") and expanded_path == raw_path:
-            errors.append(f"Image not found: `{raw_path}`")
+            errors.append(f"{label} not found: `{raw_path}`")
             return ""
         p = Path(expanded_path)
         if (not p.exists() or not p.is_file()) and unquoted and "\\" in raw_path:
@@ -145,17 +172,43 @@ def parse_img_directives(text: str) -> Tuple[str, List[Dict[str, Any]], List[str
                 p = alt
                 raw_path = unescaped
         if not p.exists() or not p.is_file():
-            errors.append(f"Image not found: `{raw_path}`")
+            errors.append(f"{label} not found: `{raw_path}`")
             return ""
         ext = p.suffix.lower()
-        if ext not in SUPPORTED_IMAGE_EXTS:
-            errors.append(f"Unsupported image type `{ext}`: `{raw_path}`")
+        allowed_exts = (
+            SUPPORTED_VIDEO_EXTS
+            if tag == "video"
+            else (SUPPORTED_MEDIA_EXTS if tag == "media" else SUPPORTED_IMAGE_EXTS)
+        )
+        if ext not in allowed_exts:
+            kind = "video" if tag == "video" else ("media" if tag == "media" else "image")
+            errors.append(f"Unsupported {kind} type `{ext}`: `{raw_path}`")
             return ""
         try:
+            file_size = p.stat().st_size
+            if file_size <= 0:
+                errors.append(f"{label} file is empty: `{raw_path}`")
+                return ""
+            is_video = ext in SUPPORTED_VIDEO_EXTS
+            max_file_bytes = MAX_LOCAL_VIDEO_BYTES if is_video else MAX_INLINE_IMAGE_BYTES
+            if file_size > max_file_bytes:
+                max_mb = max_file_bytes // (1024 * 1024)
+                kind_label = "Video" if is_video else "Image"
+                errors.append(
+                    f"{kind_label} too large ({file_size / (1024 * 1024):.1f} MB > {max_mb} MB limit): `{raw_path}`"
+                )
+                return ""
+            if total_bytes + file_size > MAX_TURN_TOTAL_MEDIA_BYTES:
+                max_total_mb = MAX_TURN_TOTAL_MEDIA_BYTES // (1024 * 1024)
+                errors.append(
+                    f"Total media size exceeds {max_total_mb} MB turn limit at `{raw_path}`"
+                )
+                return ""
             raw_bytes = p.read_bytes()
-            mime_type = mimetypes.guess_type(str(p))[0] or f"image/{ext.lstrip('.')}"
+            mime_type = _EXPLICIT_MIME_BY_EXT.get(ext) or mimetypes.guess_type(str(p))[0] or f"image/{ext.lstrip('.')}"
             if mime_type == "image/jpg":
                 mime_type = "image/jpeg"
+            total_bytes += file_size
             images.append(
                 {
                     "mimeType": mime_type,
@@ -169,7 +222,7 @@ def parse_img_directives(text: str) -> Tuple[str, List[Dict[str, Any]], List[str
         return ""
 
     request_text, separator, context = text.partition(LOCAL_CONTEXT_SEPARATOR)
-    cleaned = _IMG_DIRECTIVE_RE.sub(_replace, request_text)
+    cleaned = _MEDIA_DIRECTIVE_RE.sub(_replace, request_text)
     # Collapse excessive spaces left behind where directives were stripped, preserving newlines
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned + separator + context, images, errors
@@ -303,6 +356,8 @@ def extract_latest_user_turn(
 
     text_parts: List[str] = []
     images: List[Dict[str, Any]] = []
+    inline_errors: List[str] = []
+    inline_total_bytes = 0
 
     if latest_user:
         parts = latest_user.get("parts") or []
@@ -325,13 +380,36 @@ def extract_latest_user_turn(
                             text_parts.append(f"[Tool Result `{fname}`]: {resp_s[:6000]}")
                 inline = part.get("inlineData") or part.get("inline_data")
                 if isinstance(inline, dict) and inline.get("data"):
-                    mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
-                    ext = mime.split("/")[-1].split(";")[0] or "png"
+                    raw_mime = str(inline.get("mimeType") or inline.get("mime_type") or "image/png")
+                    norm_mime = normalize_media_mime(raw_mime)
+                    if not norm_mime:
+                        inline_errors.append(f"Unsupported inline media MIME type `{raw_mime}`")
+                        continue
+                    if len(images) >= MAX_TURN_MEDIA_COUNT:
+                        inline_errors.append(f"Too many inline media attachments (max {MAX_TURN_MEDIA_COUNT} per turn)")
+                        continue
+                    b64_data = str(inline["data"]).strip()
+                    est_bytes = estimate_base64_decoded_bytes(b64_data)
+                    is_video = norm_mime in ALLOWED_VIDEO_MIMES
+                    max_file_bytes = MAX_LOCAL_VIDEO_BYTES if is_video else MAX_INLINE_IMAGE_BYTES
+                    if est_bytes <= 0 or est_bytes > max_file_bytes:
+                        max_mb = max_file_bytes // (1024 * 1024)
+                        kind_label = "Video" if is_video else "Image"
+                        inline_errors.append(
+                            f"Inline {kind_label.lower()} exceeds {max_mb} MB limit or is empty ({est_bytes / (1024 * 1024):.1f} MB)"
+                        )
+                        continue
+                    if inline_total_bytes + est_bytes > MAX_TURN_TOTAL_MEDIA_BYTES:
+                        max_total_mb = MAX_TURN_TOTAL_MEDIA_BYTES // (1024 * 1024)
+                        inline_errors.append(f"Total inline media size exceeds {max_total_mb} MB turn limit")
+                        continue
+                    inline_total_bytes += est_bytes
+                    ext = MIME_TO_EXT[norm_mime]
                     images.append(
                         {
-                            "mimeType": mime,
-                            "dataBase64": inline["data"],
-                            "filename": f"inline_{idx + 1}.{ext}",
+                            "mimeType": norm_mime,
+                            "dataBase64": b64_data,
+                            "filename": f"inline_{idx + 1}{ext}",
                         }
                     )
 
@@ -339,11 +417,16 @@ def extract_latest_user_turn(
     has_user_req_tag = bool(_USER_REQUEST_RE.search(raw_joined)) if unwrap_agy_envelope else False
     combined_text = unwrap_agy_user_text(raw_joined) if unwrap_agy_envelope else raw_joined
     if allow_local_attachments:
-        cleaned_text, file_images, img_errors = parse_img_directives(combined_text)
+        cleaned_text, file_images, dir_errors = parse_img_directives(
+            combined_text,
+            existing_count=len(images),
+            existing_bytes=inline_total_bytes,
+        )
         images.extend(file_images)
+        img_errors = inline_errors + dir_errors
     else:
         cleaned_text = combined_text
-        img_errors = []
+        img_errors = inline_errors
 
     # Detect agy CLI's internal background title/summary requests (they carry agy's ~94KB
     # systemInstruction/tools, have NO <USER_REQUEST> envelope, and start with internal prompts
