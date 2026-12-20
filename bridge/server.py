@@ -338,6 +338,8 @@ class BridgeState:
                 "inline_images": True,
                 "lease_watchdog": True,
                 "shutdown_api": True,
+                "rename_conversation": True,
+                "delete_conversation": True,
             },
             "min_extension_version": MIN_EXTENSION_VERSION,
             "extension_outdated": ext_outdated,
@@ -707,6 +709,8 @@ async def execute_web_turn(
     disallow_attachments: bool = False,
     preferred_mode_override: Optional[str] = None,
     request_id: str = "",
+    target_tab_id: Optional[int] = None,
+    strict_target_tab: bool = False,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Send a prompt to Gemini Web via extension WS and yield typed events."""
     turn_id = "turn_" + uuid.uuid4().hex[:12]
@@ -747,6 +751,10 @@ async def execute_web_turn(
             "extra_prefix_scope": mcp.get("extra_prefix_scope", "first_turn"),
         },
     }
+    if isinstance(target_tab_id, int) and target_tab_id > 0:
+        payload["targetTabId"] = target_tab_id
+        if strict_target_tab:
+            payload["strictTargetTab"] = True
 
     in_tokens = estimate_tokens(prompt_text) + len(images) * 258
     out_text_acc = ""
@@ -870,7 +878,10 @@ async def execute_web_turn(
 
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                 source_chips_count = int(ev.get("sourceChipsCount") or 0)
-                conv_url = str(ev.get("url") or ext.url or "")
+                raw_turn_url = str(ev.get("url") or "").strip()
+                if raw_turn_url:
+                    ext.url = raw_turn_url
+                conv_url = raw_turn_url or ext.url or ""
                 saved_images_meta = [
                     {
                         "path": str(r.get("path") or ""),
@@ -880,6 +891,8 @@ async def execute_web_turn(
                     }
                     for r in saved_media_recs
                 ]
+                raw_turn_tab_id = ev.get("tabId")
+                turn_done_tab_id = raw_turn_tab_id if isinstance(raw_turn_tab_id, int) and raw_turn_tab_id > 0 else None
                 yield {
                     "kind": "done",
                     "final_text": final_text,
@@ -888,6 +901,8 @@ async def execute_web_turn(
                     "out_tokens": out_tokens,
                     "source_chips_count": source_chips_count,
                     "conversation_url": conv_url,
+                    "turn_done_url": raw_turn_url,
+                    "turn_done_tab_id": turn_done_tab_id,
                     "saved_images": saved_images_meta,
                 }
                 return
@@ -1136,11 +1151,215 @@ def _map_bridge_error_code(code: str, error_msg: str) -> str:
     return low_code or "turn_error"
 
 
+_CONV_ID_RE = re.compile(r"/app/([a-zA-Z0-9_-]{6,})(?:[/?#]|$)")
+_RESERVED_APP_SEGMENTS = frozenset({"settings", "usage", "download"})
+
+
+def _extract_conv_id(url: str) -> str:
+    m = _CONV_ID_RE.search(str(url or ""))
+    if not m:
+        return ""
+    cid = m.group(1)
+    return "" if cid in _RESERVED_APP_SEGMENTS else cid
+
+
+def _sanitize_title_text(raw: str, max_len: int = 48) -> str:
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(raw or "")).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned[:max_len].strip()
+
+
+def _format_title_prefix(title_prefix: str = "", caller: str = "") -> str:
+    pref = _sanitize_title_text(title_prefix, max_len=48)
+    if pref:
+        return pref
+    cal = _sanitize_title_text(caller, max_len=40)
+    if not cal:
+        return ""
+    if cal.startswith("[") and cal.endswith("]"):
+        return cal[:48]
+    return f"[CLI-{cal}]"[:48]
+
+
+def _parse_conversation_lifecycle_options(
+    body: Dict[str, Any],
+    headers: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Parse optional conversation naming/ephemeral controls without forcing guarded MCP mode."""
+    raw_prefix: Any = None
+    raw_caller: Any = None
+    raw_ephemeral: Any = None
+
+    if isinstance(body, dict):
+        if "x_title_prefix" in body and body["x_title_prefix"] is not None:
+            if not isinstance(body["x_title_prefix"], str):
+                raise HTTPException(status_code=400, detail="Field 'x_title_prefix' must be a string.")
+            raw_prefix = body["x_title_prefix"]
+        if "x_caller" in body and body["x_caller"] is not None:
+            if not isinstance(body["x_caller"], str):
+                raise HTTPException(status_code=400, detail="Field 'x_caller' must be a string.")
+            raw_caller = body["x_caller"]
+        if "x_ephemeral" in body and body["x_ephemeral"] is not None:
+            if not isinstance(body["x_ephemeral"], bool):
+                raise HTTPException(status_code=400, detail="Field 'x_ephemeral' must be a boolean.")
+            raw_ephemeral = body["x_ephemeral"]
+
+    if headers is not None:
+        def _hdr(name: str) -> Any:
+            val = headers.get(name)
+            if val is not None:
+                return val
+            if isinstance(headers, dict):
+                low_name = name.lower()
+                for hk, hv in headers.items():
+                    if str(hk).lower() == low_name:
+                        return hv
+            return None
+
+        if raw_prefix is None:
+            hdr_pref = _hdr("x-bridge-title-prefix")
+            if hdr_pref:
+                raw_prefix = str(hdr_pref)
+        if raw_caller is None:
+            hdr_caller = _hdr("x-bridge-caller")
+            if hdr_caller:
+                raw_caller = str(hdr_caller)
+        if raw_ephemeral is None:
+            hdr_eph = _hdr("x-bridge-ephemeral")
+            if hdr_eph is not None and str(hdr_eph).strip() != "":
+                low = str(hdr_eph).strip().lower()
+                if low in {"1", "true", "yes"}:
+                    raw_ephemeral = True
+                elif low in {"0", "false", "no"}:
+                    raw_ephemeral = False
+                else:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Header 'X-Bridge-Ephemeral' must be a boolean ('true' or 'false').",
+                    )
+
+    ephemeral = bool(raw_ephemeral) if raw_ephemeral is not None else False
+    caller_clean = _sanitize_title_text(raw_caller or "", max_len=40)
+    title_prefix = "" if ephemeral else _format_title_prefix(raw_prefix or "", caller_clean)
+    return {
+        "title_prefix": title_prefix,
+        "caller": caller_clean,
+        "ephemeral": ephemeral,
+    }
+
+
+async def _apply_post_turn_lifecycle(
+    ext: ExtensionConnection,
+    *,
+    lifecycle_options: Optional[Dict[str, Any]],
+    ephemeral_started_fresh: bool,
+    pre_turn_conv_id: str,
+    post_conv_url: str,
+    target_tab_id: Optional[int] = None,
+    turn_done_tab_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Best-effort post-turn rename or ephemeral delete; never fails a completed turn."""
+    meta: Dict[str, Any] = {}
+    if not lifecycle_options:
+        return meta
+    ephemeral = bool(lifecycle_options.get("ephemeral"))
+    title_prefix = str(lifecycle_options.get("title_prefix") or "")
+
+    if ephemeral:
+        # Ephemeral MUST only trust the fresh URL reported by TURN_DONE (never stale ext.url),
+        # must verify tabId consistency when pinned, and must never match pre_turn_conv_id.
+        post_conv_id = _extract_conv_id(post_conv_url)
+        if not ephemeral_started_fresh:
+            meta["ephemeral_deleted"] = False
+            meta["ephemeral_error"] = "Skipped delete because turn did not start in a fresh chat."
+            return meta
+        if (
+            isinstance(target_tab_id, int)
+            and target_tab_id > 0
+            and isinstance(turn_done_tab_id, int)
+            and turn_done_tab_id > 0
+            and turn_done_tab_id != target_tab_id
+        ):
+            meta["ephemeral_deleted"] = False
+            meta["ephemeral_error"] = "Skipped delete because turn completed on a different tab than NEW_CHAT."
+            return meta
+        if not post_conv_id or (pre_turn_conv_id and post_conv_id == pre_turn_conv_id):
+            meta["ephemeral_deleted"] = False
+            meta["ephemeral_error"] = "No new saved conversation ID to delete."
+            return meta
+        try:
+            del_payload: Dict[str, Any] = {"type": "DELETE_CONVERSATION", "conversationId": post_conv_id}
+            if isinstance(target_tab_id, int) and target_tab_id > 0:
+                del_payload["targetTabId"] = target_tab_id
+                del_payload["strictTargetTab"] = True
+            del_resp = await state.send_ext_request(
+                ext,
+                del_payload,
+                timeout_s=15.0,
+            )
+            resp_tab_id = del_resp.get("tabId")
+            tab_mismatch = (
+                isinstance(target_tab_id, int)
+                and target_tab_id > 0
+                and isinstance(resp_tab_id, int)
+                and resp_tab_id > 0
+                and resp_tab_id != target_tab_id
+            )
+            deleted_ok = bool(del_resp.get("type") == "CONVERSATION_DELETED" and del_resp.get("ok") and not tab_mismatch)
+            meta["ephemeral_deleted"] = deleted_ok
+            if deleted_ok:
+                state.session.reset()
+                state.session.pending_handoff_brief = ""
+                ext.url = str(del_resp.get("url") or "https://gemini.google.com/app")
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            else:
+                err = str(del_resp.get("error") or "Delete conversation failed.")
+                meta["ephemeral_error"] = err
+                logger.warning("Ephemeral delete failed for %s: %s", post_conv_id, err)
+        except Exception as exc:
+            meta["ephemeral_deleted"] = False
+            meta["ephemeral_error"] = str(exc)
+            logger.warning("Ephemeral delete exception for %s: %s", post_conv_id, exc)
+        return meta
+
+    if title_prefix:
+        rename_conv_id = _extract_conv_id(post_conv_url or ext.url)
+        try:
+            ren_payload: Dict[str, Any] = {
+                "type": "RENAME_CONVERSATION",
+                "prefix": title_prefix,
+                "conversationId": rename_conv_id,
+            }
+            if isinstance(target_tab_id, int) and target_tab_id > 0:
+                ren_payload["targetTabId"] = target_tab_id
+            ren_resp = await state.send_ext_request(
+                ext,
+                ren_payload,
+                timeout_s=12.0,
+            )
+            renamed_ok = bool(ren_resp.get("type") == "CONVERSATION_RENAMED" and ren_resp.get("ok"))
+            meta["title_prefix"] = title_prefix
+            meta["title_prefix_applied"] = renamed_ok
+            if ren_resp.get("title"):
+                meta["conversation_title"] = str(ren_resp["title"])
+            if not renamed_ok:
+                err = str(ren_resp.get("error") or "Rename conversation failed.")
+                meta["rename_error"] = err
+                logger.warning("Auto-rename (%s) failed: %s", title_prefix, err)
+        except Exception as exc:
+            meta["title_prefix"] = title_prefix
+            meta["title_prefix_applied"] = False
+            meta["rename_error"] = str(exc)
+            logger.warning("Auto-rename (%s) exception: %s", title_prefix, exc)
+    return meta
+
+
 async def stream_turn_chunks(
     body: Dict[str, Any],
     model_alias: str,
     *,
     guarded_options: Optional[Dict[str, Any]] = None,
+    lifecycle_options: Optional[Dict[str, Any]] = None,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Core turn processor yielding Gemini GenerateContentResponse chunks."""
     is_guarded = bool(guarded_options and guarded_options.get("guarded", True))
@@ -1206,7 +1425,11 @@ async def stream_turn_chunks(
                 }
                 return
             req_existing_tab = bool(guarded_options.get("require_existing_tab", True))
-            if guarded_options.get("new_chat"):
+            ephemeral_req = bool((lifecycle_options or {}).get("ephemeral"))
+            ephemeral_started_fresh = False
+            pre_turn_conv_id = _extract_conv_id(ext.url)
+            pinned_tab_id: Optional[int] = None
+            if guarded_options.get("new_chat") or ephemeral_req:
                 try:
                     new_payload: Dict[str, Any] = {"type": "NEW_CHAT"}
                     if req_existing_tab:
@@ -1235,6 +1458,11 @@ async def stream_turn_chunks(
                     return
                 state.session.reset()
                 state.session.pending_handoff_brief = ""
+                ephemeral_started_fresh = True
+                if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
+                    pinned_tab_id = int(opened["tabId"])
+                if opened.get("url"):
+                    ext.url = str(opened["url"])
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
 
             prefix_mode = str(guarded_options.get("mcp_prefix") or "auto")
@@ -1265,6 +1493,8 @@ async def stream_turn_chunks(
                 disallow_attachments=(not allow_local_att),
                 preferred_mode_override=str(guarded_options.get("preferred_mode") or "") or None,
                 request_id=req_id,
+                target_tab_id=pinned_tab_id,
+                strict_target_tab=bool(ephemeral_req and pinned_tab_id),
             ):
                 if ev["kind"] == "thought":
                     yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
@@ -1315,6 +1545,17 @@ async def stream_turn_chunks(
                         "mcp_prefix_applied": apply_prefix,
                         "saved_images": list(ev.get("saved_images") or []),
                     }
+                    lc_meta = await _apply_post_turn_lifecycle(
+                        ext,
+                        lifecycle_options=lifecycle_options,
+                        ephemeral_started_fresh=ephemeral_started_fresh,
+                        pre_turn_conv_id=pre_turn_conv_id,
+                        post_conv_url=str(ev.get("turn_done_url") or ""),
+                        target_tab_id=pinned_tab_id,
+                        turn_done_tab_id=ev.get("turn_done_tab_id"),
+                    )
+                    if lc_meta:
+                        chunk_done["guarded_meta"].update(lc_meta)
                     yield chunk_done
                     return
         return
@@ -1597,6 +1838,11 @@ async def stream_turn_chunks(
                 model_version=model_alias,
             )
             return
+        ephemeral_req = bool((lifecycle_options or {}).get("ephemeral"))
+        ephemeral_started_fresh = False
+        pre_turn_conv_id = _extract_conv_id(ext.url)
+        pinned_tab_id: Optional[int] = None
+
         # 4) /new or /new <prompt>
         if directive.command == "new":
             try:
@@ -1610,6 +1856,11 @@ async def stream_turn_chunks(
                 return
             state.session.reset()
             state.session.pending_handoff_brief = ""
+            ephemeral_started_fresh = True
+            if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
+                pinned_tab_id = int(opened["tabId"])
+            if opened.get("url"):
+                ext.url = str(opened["url"])
             await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
             if not directive.arg and not parsed.images:
                 yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
@@ -1662,6 +1913,26 @@ async def stream_turn_chunks(
             else:
                 prompt_to_send = parsed.text
                 apply_prefix = _should_apply_prefix(None)
+
+            # Ephemeral turns MUST start in a brand-new chat so pre-existing conversations are never deleted.
+            if ephemeral_req:
+                try:
+                    opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=45.0)
+                    if opened.get("type") != "NEW_CHAT_DONE" or not opened.get("ok"):
+                        detail = str(opened.get("error") or "Could not open a fresh Gemini Web conversation for ephemeral turn.")[:200]
+                        yield build_gemini_chunk(f"**Gemini Web Error (`ephemeral_new_chat_failed`):** {detail}", finish_reason="STOP", model_version=model_alias)
+                        return
+                except Exception as exc:
+                    yield build_gemini_chunk(f"**Gemini Web Error (`ephemeral_new_chat_failed`):** `{exc}`", finish_reason="STOP", model_version=model_alias)
+                    return
+                state.session.reset()
+                state.session.pending_handoff_brief = ""
+                ephemeral_started_fresh = True
+                if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
+                    pinned_tab_id = int(opened["tabId"])
+                if opened.get("url"):
+                    ext.url = str(opened["url"])
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
 
             # Optional auto_handoff if hard limit reached before a normal turn
             cg = state.config.get("context_guard") or {}
@@ -1718,6 +1989,8 @@ async def stream_turn_chunks(
             apply_prefix=apply_prefix,
             new_chat=False,
             model_alias=model_alias,
+            target_tab_id=pinned_tab_id,
+            strict_target_tab=bool(ephemeral_req and pinned_tab_id),
         ):
             if ev["kind"] == "thought":
                 yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
@@ -1743,6 +2016,15 @@ async def stream_turn_chunks(
                     "candidatesTokenCount": out_t,
                     "totalTokenCount": in_t + out_t,
                 }
+                await _apply_post_turn_lifecycle(
+                    ext,
+                    lifecycle_options=lifecycle_options,
+                    ephemeral_started_fresh=ephemeral_started_fresh,
+                    pre_turn_conv_id=pre_turn_conv_id,
+                    post_conv_url=str(ev.get("turn_done_url") or ""),
+                    target_tab_id=pinned_tab_id,
+                    turn_done_tab_id=ev.get("turn_done_tab_id"),
+                )
                 footer = context_guard_footer()
                 yield build_gemini_chunk(
                     footer,
@@ -1793,6 +2075,7 @@ async def openai_chat_completions(request: Request):
     stream_opts = body.get("stream_options") or {}
     include_usage = bool(isinstance(stream_opts, dict) and stream_opts.get("include_usage"))
     guarded_options = _parse_guarded_mcp_options(body)
+    lifecycle_options = _parse_conversation_lifecycle_options(body, request.headers)
 
     gemini_body = openai_chat_to_gemini_body(body)
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
@@ -1803,7 +2086,12 @@ async def openai_chat_completions(request: Request):
             sent_role = False
             last_usage: Optional[Dict[str, int]] = None
             guarded_meta: Optional[Dict[str, Any]] = None
-            async for chunk in stream_turn_chunks(gemini_body, model_name, guarded_options=guarded_options):
+            async for chunk in stream_turn_chunks(
+                gemini_body,
+                model_name,
+                guarded_options=guarded_options,
+                lifecycle_options=lifecycle_options,
+            ):
                 if isinstance(chunk.get("guarded_error"), dict):
                     gerr = chunk["guarded_error"]
                     yield format_openai_sse_frame(
@@ -1873,7 +2161,12 @@ async def openai_chat_completions(request: Request):
     thought_parts: List[str] = []
     last_usage: Optional[Dict[str, int]] = None
     guarded_meta: Optional[Dict[str, Any]] = None
-    async for chunk in stream_turn_chunks(gemini_body, model_name, guarded_options=guarded_options):
+    async for chunk in stream_turn_chunks(
+        gemini_body,
+        model_name,
+        guarded_options=guarded_options,
+        lifecycle_options=lifecycle_options,
+    ):
         if isinstance(chunk.get("guarded_error"), dict):
             gerr = chunk["guarded_error"]
             ec = str(gerr.get("error_code") or "turn_error")
@@ -2155,7 +2448,7 @@ async def extension_websocket(ws: WebSocket) -> None:
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                 continue
 
-            if mtype in {"MODELS_LIST", "THINKING_RESULT", "CHAT_MODE_RESULT", "CONVERSATIONS_LIST", "CONVERSATION_OPENED", "STOP_TURN_RESULT", "DOM_INSPECT_RESULT", "NEW_CHAT_DONE", "UPLOAD_RESULT", "RELOAD_ACK", "COMMAND_ERROR"}:
+            if mtype in {"MODELS_LIST", "THINKING_RESULT", "CHAT_MODE_RESULT", "CONVERSATIONS_LIST", "CONVERSATION_OPENED", "CONVERSATION_RENAMED", "CONVERSATION_DELETED", "STOP_TURN_RESULT", "DOM_INSPECT_RESULT", "NEW_CHAT_DONE", "UPLOAD_RESULT", "RELOAD_ACK", "COMMAND_ERROR"}:
                 if mtype == "MODELS_LIST":
                     if msg.get("activeModel"):
                         conn.active_model = str(msg["activeModel"])
@@ -3063,6 +3356,85 @@ async def api_new_chat(request: Request) -> JSONResponse:
     snap = state.snapshot()
     await state.broadcast_companion({"type": "STATE", "state": snap})
     return JSONResponse({"ok": bool(resp.get("ok")), "state": snap})
+
+
+@app.post("/api/conversation/rename")
+async def api_rename_conversation(request: Request) -> JSONResponse:
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+    raw_title = body.get("title")
+    raw_prefix = body.get("prefix")
+    raw_caller = body.get("caller")
+    raw_conv_id = body.get("conversation_id")
+    for fname, fval in (("title", raw_title), ("prefix", raw_prefix), ("caller", raw_caller), ("conversation_id", raw_conv_id)):
+        if fval is not None and not isinstance(fval, str):
+            raise HTTPException(status_code=400, detail=f"Field '{fname}' must be a string.")
+    title = _sanitize_title_text(raw_title or "", max_len=120)
+    prefix = _format_title_prefix(raw_prefix or "", raw_caller or "")
+    conv_id = str(raw_conv_id or "").strip()
+    if not title and not prefix:
+        raise HTTPException(status_code=400, detail="Provide 'title', 'prefix', or 'caller'.")
+    ext = state.get_active_extension()
+    if not ext:
+        raise HTTPException(status_code=503, detail="Extension not connected.")
+    if state.turn_lock.locked():
+        raise HTTPException(status_code=409, detail="Busy generating another turn.")
+    async with state.turn_lock:
+        payload: Dict[str, Any] = {"type": "RENAME_CONVERSATION"}
+        if title:
+            payload["title"] = title
+        if prefix:
+            payload["prefix"] = prefix
+        if conv_id:
+            payload["conversationId"] = conv_id
+        resp = await state.send_ext_request(ext, payload, timeout_s=15.0)
+    ok = bool(resp.get("type") == "CONVERSATION_RENAMED" and resp.get("ok"))
+    return JSONResponse({"ok": ok, "result": resp, "state": state.snapshot()}, status_code=200 if ok else 502)
+
+
+@app.post("/api/conversation/delete")
+async def api_delete_conversation(request: Request) -> JSONResponse:
+    body: Dict[str, Any] = {}
+    try:
+        raw_body = await request.body()
+        if raw_body and raw_body.strip():
+            parsed_body = json.loads(raw_body.decode("utf-8"))
+            if not isinstance(parsed_body, dict):
+                raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+            body = parsed_body
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.")
+    raw_conv_id = body.get("conversation_id")
+    if raw_conv_id is not None and not isinstance(raw_conv_id, str):
+        raise HTTPException(status_code=400, detail="Field 'conversation_id' must be a string.")
+    ext = state.get_active_extension()
+    if not ext:
+        raise HTTPException(status_code=503, detail="Extension not connected.")
+    if state.turn_lock.locked():
+        raise HTTPException(status_code=409, detail="Busy generating another turn.")
+    conv_id = str(raw_conv_id or "").strip()
+    async with state.turn_lock:
+        del_payload: Dict[str, Any] = {"type": "DELETE_CONVERSATION"}
+        if conv_id:
+            del_payload["conversationId"] = conv_id
+        resp = await state.send_ext_request(
+            ext,
+            del_payload,
+            timeout_s=15.0,
+        )
+        ok = bool(resp.get("type") == "CONVERSATION_DELETED" and resp.get("ok"))
+        deleted_id = str(resp.get("conversationId") or conv_id)
+        if ok and _extract_conv_id(ext.url) in {"", deleted_id}:
+            state.session.reset()
+            state.session.pending_handoff_brief = ""
+            ext.url = str(resp.get("url") or "https://gemini.google.com/app")
+    snap = state.snapshot()
+    if ok:
+        await state.broadcast_companion({"type": "STATE", "state": snap})
+    return JSONResponse({"ok": ok, "result": resp, "state": snap}, status_code=200 if ok else 502)
 
 
 @app.post("/api/session/handoff")
