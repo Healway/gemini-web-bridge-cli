@@ -1273,16 +1273,11 @@ async def _apply_post_turn_lifecycle(
             meta["ephemeral_deleted"] = False
             meta["ephemeral_error"] = "Skipped delete because turn did not start in a fresh chat."
             return meta
-        if (
-            isinstance(target_tab_id, int)
-            and target_tab_id > 0
-            and isinstance(turn_done_tab_id, int)
-            and turn_done_tab_id > 0
-            and turn_done_tab_id != target_tab_id
-        ):
-            meta["ephemeral_deleted"] = False
-            meta["ephemeral_error"] = "Skipped delete because turn completed on a different tab than NEW_CHAT."
-            return meta
+        if isinstance(target_tab_id, int) and target_tab_id > 0:
+            if not isinstance(turn_done_tab_id, int) or turn_done_tab_id <= 0 or turn_done_tab_id != target_tab_id:
+                meta["ephemeral_deleted"] = False
+                meta["ephemeral_error"] = "Skipped delete because turn tabId did not match pinned NEW_CHAT tab (missing or different)."
+                return meta
         if not post_conv_id or (pre_turn_conv_id and post_conv_id == pre_turn_conv_id):
             meta["ephemeral_deleted"] = False
             meta["ephemeral_error"] = "No new saved conversation ID to delete."
@@ -1301,9 +1296,7 @@ async def _apply_post_turn_lifecycle(
             tab_mismatch = (
                 isinstance(target_tab_id, int)
                 and target_tab_id > 0
-                and isinstance(resp_tab_id, int)
-                and resp_tab_id > 0
-                and resp_tab_id != target_tab_id
+                and (not isinstance(resp_tab_id, int) or resp_tab_id <= 0 or resp_tab_id != target_tab_id)
             )
             deleted_ok = bool(del_resp.get("type") == "CONVERSATION_DELETED" and del_resp.get("ok") and not tab_mismatch)
             meta["ephemeral_deleted"] = deleted_ok
@@ -3373,6 +3366,8 @@ async def api_rename_conversation(request: Request) -> JSONResponse:
     title = _sanitize_title_text(raw_title or "", max_len=120)
     prefix = _format_title_prefix(raw_prefix or "", raw_caller or "")
     conv_id = str(raw_conv_id or "").strip()
+    if conv_id and (not re.fullmatch(r"[a-zA-Z0-9_-]{6,128}", conv_id) or conv_id in _RESERVED_APP_SEGMENTS):
+        raise HTTPException(status_code=400, detail="Invalid 'conversation_id' format.")
     if not title and not prefix:
         raise HTTPException(status_code=400, detail="Provide 'title', 'prefix', or 'caller'.")
     ext = state.get_active_extension()
@@ -3416,6 +3411,8 @@ async def api_delete_conversation(request: Request) -> JSONResponse:
     if state.turn_lock.locked():
         raise HTTPException(status_code=409, detail="Busy generating another turn.")
     conv_id = str(raw_conv_id or "").strip()
+    if conv_id and (not re.fullmatch(r"[a-zA-Z0-9_-]{6,128}", conv_id) or conv_id in _RESERVED_APP_SEGMENTS):
+        raise HTTPException(status_code=400, detail="Invalid 'conversation_id' format.")
     async with state.turn_lock:
         del_payload: Dict[str, Any] = {"type": "DELETE_CONVERSATION"}
         if conv_id:

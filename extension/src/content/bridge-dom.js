@@ -1870,12 +1870,20 @@
     try { input.dispatchEvent(new Event('change', { bubbles: true, composed: true })); } catch (e) {}
   }
 
-  function findDialogConfirmButton(pattern, testIdSelectors) {
+  function getVisibleDialogs() {
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], mat-dialog-container, .mdc-dialog, .cdk-overlay-pane');
     const visibleDialogs = [];
     for (const dlg of dialogs) {
       if (isCssVisible(dlg)) visibleDialogs.push(dlg);
     }
+    return visibleDialogs;
+  }
+
+  function findDialogConfirmButton(pattern, testIdSelectors, excludeDialogs) {
+    const allVisible = getVisibleDialogs();
+    const visibleDialogs = (excludeDialogs && excludeDialogs.size)
+      ? allVisible.filter(function (dlg) { return !excludeDialogs.has(dlg); })
+      : allVisible;
     for (const dlg of visibleDialogs) {
       for (const sel of (testIdSelectors || [])) {
         const list = dlg.querySelectorAll ? dlg.querySelectorAll(sel) : [];
@@ -2048,8 +2056,8 @@
 
     const rowHref = (row.getAttribute && row.getAttribute('href')) ||
       ((row.querySelector && row.querySelector('a[href*="/app/"]')) ? row.querySelector('a[href*="/app/"]').getAttribute('href') : '');
-    if (rowHref && extractConversationIdFromUrl(rowHref) !== convId) {
-      return { ok: false, deleted: false, conversationId: convId, error: 'Sidebar row href mismatch; aborting delete.' };
+    if (!rowHref || extractConversationIdFromUrl(rowHref) !== convId) {
+      return { ok: false, deleted: false, conversationId: convId, error: 'Sidebar row href missing or mismatch; aborting delete.' };
     }
 
     const menuOpened = await openConversationActionMenu(row);
@@ -2064,6 +2072,7 @@
     if (!deleteItem) {
       return { ok: false, deleted: false, conversationId: convId, error: 'Delete menu item not found.' };
     }
+    const preDialogs = new Set(getVisibleDialogs());
     dispatchRealClick(deleteItem);
 
     let confirmBtn = null;
@@ -2072,7 +2081,7 @@
       confirmBtn = findDialogConfirmButton(/^(delete|confirm|删除|确认删除|确定)$/i, [
         '[data-test-id="delete-confirm-button"]',
         '[data-test-id="confirm-button"]'
-      ]);
+      ], preDialogs);
       if (!confirmBtn) await sleep(80);
     }
     if (!confirmBtn) {
