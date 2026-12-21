@@ -1641,6 +1641,474 @@
     return { ok: true, url: location.href };
   }
 
+  /* -------------------------------------- Conversation Rename & Delete */
+
+  function extractConversationIdFromUrl(url) {
+    const raw = String(url || (typeof location !== 'undefined' ? location.href : '') || '');
+    const m = raw.match(/\/app\/([a-zA-Z0-9_-]{6,})(?:[/?#]|$)/);
+    if (!m) return '';
+    const id = m[1];
+    if (id === 'settings' || id === 'usage' || id === 'download') return '';
+    return id;
+  }
+
+  function extractRowTitle(row) {
+    if (!row) return '';
+    try {
+      const clone = row.cloneNode(true);
+      if (clone.querySelectorAll) {
+        clone.querySelectorAll('mat-icon, svg, button').forEach(function (n) { n.remove(); });
+      }
+      return normText(clone.textContent);
+    } catch (e) {
+      return normText(row.textContent || row.innerText || '');
+    }
+  }
+
+  function findConversationRowElement(convId) {
+    const targetId = String(convId || '').trim();
+    const curPath = (typeof location !== 'undefined' && location.pathname)
+      ? location.pathname.replace(/\/+$/, '')
+      : '';
+
+    if (targetId) {
+      const links = document.querySelectorAll('a[href*="/app/"]');
+      for (const a of links) {
+        const href = a.getAttribute('href') || '';
+        const id = extractConversationIdFromUrl(href);
+        if (id === targetId) {
+          const wrapper = a.closest('[data-test-id="conversation"], .conversation, [role="listitem"], li');
+          if (wrapper && wrapper.querySelectorAll && wrapper.querySelectorAll('a[href*="/app/"]').length <= 1) {
+            return wrapper;
+          }
+          return a;
+        }
+      }
+    }
+
+    const rows = document.querySelectorAll(
+      '[data-test-id="conversation"], .conversation, conversations-list [role="listitem"], side-navigation-content [role="listitem"], .conversation-items-container [role="button"]'
+    );
+    for (const row of rows) {
+      if (!isVisible(row)) continue;
+      const a = row.matches && row.matches('a[href*="/app/"]')
+        ? row
+        : (row.querySelector ? row.querySelector('a[href*="/app/"]') : null);
+      const id = a ? extractConversationIdFromUrl(a.getAttribute('href') || '') : '';
+      if (targetId && id && id === targetId) return row;
+      if (!targetId && ((id && curPath.endsWith('/app/' + id)) || /selected|active/i.test(String(row.className || '')))) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  async function ensureSidebarConversationsVisible(convId) {
+    if (findConversationRowElement(convId)) return true;
+    if (clickAllConversationsExpandIfCollapsed()) {
+      await sleep(500);
+      if (findConversationRowElement(convId)) return true;
+    }
+    const menuBtn = document.querySelector(
+      '[data-test-id="side-nav-menu-button"], button[aria-label*="Main menu" i], button[aria-label*="主菜单"], button[aria-label*="展开菜单"], button[aria-label*="Toggle navigation" i]'
+    );
+    if (menuBtn && isVisible(menuBtn)) {
+      dispatchRealClick(menuBtn);
+      await sleep(500);
+      if (findConversationRowElement(convId)) return true;
+      if (clickAllConversationsExpandIfCollapsed()) {
+        await sleep(500);
+        if (findConversationRowElement(convId)) return true;
+      }
+    }
+    return !!findConversationRowElement(convId);
+  }
+
+  function findRowActionMenuButton(row) {
+    if (!row) return null;
+    const scopes = [row];
+    const parent = row.parentElement;
+    if (parent && parent.querySelectorAll) {
+      const siblingLinks = parent.querySelectorAll('a[href*="/app/"]');
+      if (siblingLinks.length <= 1) {
+        scopes.push(parent);
+      }
+    }
+    const selectors = [
+      '[data-test-id="actions-menu-button"]',
+      'button[aria-label*="More options" i]',
+      'button[aria-label*="More actions" i]',
+      'button[aria-label*="Conversation options" i]',
+      'button[aria-label*="Options" i]',
+      'button[aria-label*="更多"]',
+      'button[aria-label*="选项"]'
+    ];
+    for (const scope of scopes) {
+      for (const sel of selectors) {
+        const list = scope.querySelectorAll ? scope.querySelectorAll(sel) : [];
+        for (const btn of list) {
+          if (isCssVisible(btn) && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+            return btn;
+          }
+        }
+      }
+      const allBtns = scope.querySelectorAll ? scope.querySelectorAll('button') : [];
+      for (const btn of allBtns) {
+        if (!isCssVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        const icon = btn.querySelector && btn.querySelector(
+          'mat-icon[fonticon="more_vert"], mat-icon[data-mat-icon-name="more_vert"], mat-icon[fonticon="more_horiz"], mat-icon[data-mat-icon-name="more_horiz"]'
+        );
+        if (icon) return btn;
+        const txt = normText(btn.textContent || '');
+        if (txt === 'more_vert' || txt === 'more_horiz' || txt === '...' || txt === '⋯') {
+          return btn;
+        }
+      }
+    }
+    return null;
+  }
+
+  function findMenuItemByPattern(regex, testIdSelectors, root) {
+    const scope = (root && typeof root.querySelectorAll === 'function') ? root : document;
+    for (const sel of (testIdSelectors || [])) {
+      const list = scope.querySelectorAll(sel);
+      for (const el of list) {
+        if (isCssVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true') {
+          return el;
+        }
+      }
+    }
+    const items = scope.querySelectorAll(
+      '[role="menuitem"], .mat-mdc-menu-item, .mat-menu-item, .cdk-overlay-pane button, [role="menu"] button'
+    );
+    for (const el of items) {
+      if (!isCssVisible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const clone = el.cloneNode(true);
+      if (clone.querySelectorAll) clone.querySelectorAll('mat-icon, svg').forEach(function (n) { n.remove(); });
+      const label = normText(clone.textContent || el.getAttribute('aria-label') || '');
+      if (label && regex.test(label)) return el;
+    }
+    return null;
+  }
+
+  function getVisibleOverlayMenus() {
+    const panes = document.querySelectorAll('[role="menu"], .mat-mdc-menu-panel, .cdk-overlay-pane');
+    const out = [];
+    for (const p of panes) {
+      if (isCssVisible(p)) out.push(p);
+    }
+    return out;
+  }
+
+  async function openConversationActionMenu(row) {
+    if (!row) return null;
+    const staleItems = document.querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, .mat-menu-item');
+    let hasStale = false;
+    for (const mi of staleItems) {
+      if (isCssVisible(mi)) { hasStale = true; break; }
+    }
+    if (hasStale) {
+      try {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+      } catch (e) { /* ignore in synthetic DOM */ }
+      await sleep(80);
+    }
+    const prePanes = new Set(getVisibleOverlayMenus());
+    const preVisibleItems = new Set();
+    for (const mi of document.querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, .mat-menu-item, [data-test-id="rename-button"], [data-test-id="delete-button"]')) {
+      if (isCssVisible(mi)) preVisibleItems.add(mi);
+    }
+    try {
+      row.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    } catch (e) { /* ignore in synthetic DOM */ }
+    await sleep(120);
+    const btn = findRowActionMenuButton(row);
+    if (!btn) return null;
+    dispatchRealClick(btn);
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      const curPanes = getVisibleOverlayMenus();
+      for (const pane of curPanes) {
+        if (!prePanes.has(pane)) {
+          const inner = pane.querySelectorAll
+            ? pane.querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, .mat-menu-item, [data-test-id="rename-button"], [data-test-id="delete-button"]')
+            : [];
+          for (const mi of inner) {
+            if (isCssVisible(mi)) return { ok: true, root: pane };
+          }
+        }
+      }
+      const menuItems = document.querySelectorAll(
+        '[role="menuitem"], .mat-mdc-menu-item, .mat-menu-item, [data-test-id="rename-button"], [data-test-id="delete-button"]'
+      );
+      for (const mi of menuItems) {
+        if (isCssVisible(mi) && !preVisibleItems.has(mi)) {
+          const ownerPane = mi.closest ? mi.closest('[role="menu"], .mat-mdc-menu-panel, .cdk-overlay-pane') : null;
+          return { ok: true, root: ownerPane || document };
+        }
+      }
+      await sleep(80);
+    }
+    return null;
+  }
+
+  function setNativeInputValue(input, value) {
+    if (!input) return;
+    try {
+      const proto = typeof HTMLInputElement !== 'undefined' ? HTMLInputElement.prototype : null;
+      const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+      if (desc && typeof desc.set === 'function') {
+        desc.set.call(input, value);
+      } else {
+        input.value = value;
+      }
+    } catch (e) {
+      input.value = value;
+    }
+    try { input.dispatchEvent(new Event('input', { bubbles: true, composed: true })); } catch (e) {}
+    try { input.dispatchEvent(new Event('change', { bubbles: true, composed: true })); } catch (e) {}
+  }
+
+  function findDialogConfirmButton(pattern, testIdSelectors) {
+    const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], mat-dialog-container, .mdc-dialog, .cdk-overlay-pane');
+    const visibleDialogs = [];
+    for (const dlg of dialogs) {
+      if (isCssVisible(dlg)) visibleDialogs.push(dlg);
+    }
+    for (const dlg of visibleDialogs) {
+      for (const sel of (testIdSelectors || [])) {
+        const list = dlg.querySelectorAll ? dlg.querySelectorAll(sel) : [];
+        for (const el of list) {
+          if (isCssVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true') {
+            return el;
+          }
+        }
+      }
+      const btns = dlg.querySelectorAll ? dlg.querySelectorAll('button') : [];
+      for (const btn of btns) {
+        if (!isCssVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        const label = normText(btn.textContent || btn.getAttribute('aria-label') || '');
+        if (!label || /^(cancel|取消|close|关闭)$/i.test(label)) continue;
+        if (pattern.test(label)) return btn;
+      }
+    }
+    if (visibleDialogs.length === 0) {
+      for (const sel of (testIdSelectors || [])) {
+        const list = document.querySelectorAll(sel);
+        for (const el of list) {
+          if (isCssVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true') {
+            return el;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  async function renameConversation(opts) {
+    const cfg = opts || {};
+    const waitMs = Math.max(500, Math.min(10000, Number(cfg.waitMs) || 4500));
+    const explicitTitle = normText(cfg.title || '');
+    const prefix = normText(cfg.prefix || '').slice(0, 48);
+    if (!explicitTitle && !prefix) {
+      return { ok: false, error: 'Missing title or prefix.' };
+    }
+
+    let convId = String(cfg.conversationId || '').trim() || extractConversationIdFromUrl();
+    const urlDeadline = Date.now() + Math.min(waitMs, 3500);
+    while (!convId && Date.now() < urlDeadline) {
+      await sleep(150);
+      convId = extractConversationIdFromUrl();
+    }
+    if (!convId) {
+      return { ok: false, error: 'Not in a saved conversation (/app/<id>).' };
+    }
+
+    await ensureSidebarConversationsVisible(convId);
+    let row = null;
+    let currentTitle = '';
+    const rowDeadline = Date.now() + waitMs;
+    while (Date.now() < rowDeadline) {
+      row = findConversationRowElement(convId);
+      if (row) {
+        currentTitle = extractRowTitle(row);
+        if (currentTitle && currentTitle !== convId) break;
+      }
+      await sleep(200);
+    }
+    if (!row) {
+      return { ok: false, conversationId: convId, error: 'Conversation row not found in sidebar.' };
+    }
+
+    let desiredTitle = '';
+    if (explicitTitle) {
+      desiredTitle = explicitTitle.slice(0, 120);
+      if (currentTitle === desiredTitle) {
+        return { ok: true, skipped: true, conversationId: convId, title: currentTitle };
+      }
+    } else {
+      if (currentTitle === prefix || currentTitle.startsWith(prefix + ' ') || currentTitle.startsWith(prefix)) {
+        return { ok: true, skipped: true, conversationId: convId, title: currentTitle };
+      }
+      desiredTitle = (prefix + ' ' + (currentTitle || 'Chat')).trim().slice(0, 120);
+    }
+
+    const menuOpened = await openConversationActionMenu(row);
+    if (!menuOpened) {
+      return { ok: false, conversationId: convId, error: 'Could not open conversation actions menu.' };
+    }
+    const renameItem = findMenuItemByPattern(/(^|\b)rename(\b|$)|重命名/i, [
+      '[data-test-id="rename-button"]',
+      'button[aria-label*="Rename" i]',
+      'button[aria-label*="重命名"]'
+    ]);
+    if (!renameItem) {
+      return { ok: false, conversationId: convId, error: 'Rename menu item not found.' };
+    }
+    dispatchRealClick(renameItem);
+
+    let input = null;
+    const inputDeadline = Date.now() + 2500;
+    const inputSelectors = [
+      '[role="dialog"] input',
+      'mat-dialog-container input',
+      '.cdk-overlay-pane input',
+      'input[aria-label*="Rename" i]',
+      'input[aria-label*="重命名"]',
+      'input[type="text"]'
+    ];
+    while (Date.now() < inputDeadline && !input) {
+      for (const sel of inputSelectors) {
+        const list = document.querySelectorAll(sel);
+        for (const el of list) {
+          if (isCssVisible(el) && !el.disabled) {
+            input = el;
+            break;
+          }
+        }
+        if (input) break;
+      }
+      if (!input) await sleep(80);
+    }
+    if (!input) {
+      return { ok: false, conversationId: convId, error: 'Rename input field not found.' };
+    }
+
+    try { input.focus(); } catch (e) {}
+    setNativeInputValue(input, desiredTitle);
+    await sleep(80);
+
+    const confirmBtn = findDialogConfirmButton(/^(rename|save|ok|confirm|重命名|保存|确定)$/i, [
+      '[data-test-id="rename-confirm-button"]',
+      '[data-test-id="confirm-button"]'
+    ]);
+    if (confirmBtn) {
+      dispatchRealClick(confirmBtn);
+    } else {
+      try {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+      } catch (e) {}
+    }
+
+    const closeDeadline = Date.now() + 2500;
+    while (Date.now() < closeDeadline) {
+      if (!input.isConnected || !isCssVisible(input)) break;
+      await sleep(80);
+    }
+
+    return {
+      ok: true,
+      skipped: false,
+      conversationId: convId,
+      previousTitle: currentTitle,
+      title: desiredTitle
+    };
+  }
+
+  async function deleteConversation(opts) {
+    const cfg = opts || {};
+    const waitMs = Math.max(500, Math.min(10000, Number(cfg.waitMs) || 3500));
+    const convId = String(cfg.conversationId || '').trim() || extractConversationIdFromUrl();
+    if (!convId) {
+      return { ok: false, error: 'Refusing to delete: no saved conversation ID (/app/<id>).' };
+    }
+
+    await ensureSidebarConversationsVisible(convId);
+    let row = null;
+    const rowDeadline = Date.now() + waitMs;
+    while (Date.now() < rowDeadline && !row) {
+      row = findConversationRowElement(convId);
+      if (!row) await sleep(200);
+    }
+    if (!row) {
+      return { ok: false, conversationId: convId, error: 'Conversation row not found in sidebar.' };
+    }
+
+    const rowHref = (row.getAttribute && row.getAttribute('href')) ||
+      ((row.querySelector && row.querySelector('a[href*="/app/"]')) ? row.querySelector('a[href*="/app/"]').getAttribute('href') : '');
+    if (rowHref && extractConversationIdFromUrl(rowHref) !== convId) {
+      return { ok: false, deleted: false, conversationId: convId, error: 'Sidebar row href mismatch; aborting delete.' };
+    }
+
+    const menuOpened = await openConversationActionMenu(row);
+    if (!menuOpened) {
+      return { ok: false, deleted: false, conversationId: convId, error: 'Could not open conversation actions menu.' };
+    }
+    const deleteItem = findMenuItemByPattern(/(^|\b)delete(\b|$)|删除/i, [
+      '[data-test-id="delete-button"]',
+      'button[aria-label*="Delete" i]',
+      'button[aria-label*="删除"]'
+    ], menuOpened.root);
+    if (!deleteItem) {
+      return { ok: false, deleted: false, conversationId: convId, error: 'Delete menu item not found.' };
+    }
+    dispatchRealClick(deleteItem);
+
+    let confirmBtn = null;
+    const dlgDeadline = Date.now() + 2500;
+    while (Date.now() < dlgDeadline && !confirmBtn) {
+      confirmBtn = findDialogConfirmButton(/^(delete|confirm|删除|确认删除|确定)$/i, [
+        '[data-test-id="delete-confirm-button"]',
+        '[data-test-id="confirm-button"]'
+      ]);
+      if (!confirmBtn) await sleep(80);
+    }
+    if (!confirmBtn) {
+      return { ok: false, deleted: false, conversationId: convId, error: 'Delete confirmation button not found.' };
+    }
+    dispatchRealClick(confirmBtn);
+
+    let confirmedGone = false;
+    const doneDeadline = Date.now() + 3000;
+    while (Date.now() < doneDeadline) {
+      const stillInConv = extractConversationIdFromUrl() === convId;
+      const rowStillThere = !!findConversationRowElement(convId);
+      if (!stillInConv && !rowStillThere) {
+        confirmedGone = true;
+        break;
+      }
+      await sleep(120);
+    }
+    if (!confirmedGone) {
+      return {
+        ok: false,
+        deleted: false,
+        conversationId: convId,
+        error: 'Delete not confirmed: conversation still present after timeout.',
+        url: typeof location !== 'undefined' ? location.href : ''
+      };
+    }
+
+    return {
+      ok: true,
+      deleted: true,
+      conversationId: convId,
+      url: typeof location !== 'undefined' ? location.href : ''
+    };
+  }
+
   async function openNewChat(noHardReload) {
     const currentEditor = findEditor();
     if (/^\/app\/?$/.test(location.pathname) && currentEditor &&
@@ -2366,6 +2834,20 @@
       return true;
     }
 
+    if (msg.type === 'BRIDGE_RENAME_CONVERSATION') {
+      renameConversation(msg.payload || {})
+        .then(function (r) { sendResponse(r); })
+        .catch(function (e) { sendResponse({ ok: false, error: String(e && e.message || e) }); });
+      return true;
+    }
+
+    if (msg.type === 'BRIDGE_DELETE_CONVERSATION') {
+      deleteConversation(msg.payload || {})
+        .then(function (r) { sendResponse(r); })
+        .catch(function (e) { sendResponse({ ok: false, error: String(e && e.message || e) }); });
+      return true;
+    }
+
     if (msg.type === 'BRIDGE_NEW_CHAT') {
       openNewChat()
         .then(function (r) { sendResponse(r); })
@@ -2425,6 +2907,9 @@
     getActiveModelLabel: getActiveModelLabel,
     listModels: listModels,
     switchModel: switchModel,
-    extractResponseMarkdown: extractResponseMarkdown
+    extractResponseMarkdown: extractResponseMarkdown,
+    extractConversationIdFromUrl: extractConversationIdFromUrl,
+    renameConversation: renameConversation,
+    deleteConversation: deleteConversation
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

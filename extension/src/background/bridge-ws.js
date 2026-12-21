@@ -260,7 +260,11 @@
       userTurns: (tabStatus && typeof tabStatus.userTurns === 'number') ? tabStatus.userTurns : 0,
       aaStats: aaStats,
       editorReady: !!(tabStatus && tabStatus.editorReady),
-      capabilities: { guarded_mcp_turn: true }
+      capabilities: {
+        guarded_mcp_turn: true,
+        rename_conversation: true,
+        delete_conversation: true
+      }
     }, extra || {}));
   }
 
@@ -475,7 +479,37 @@
     }
 
     const allowCreate = !msg.requireExistingTab && (type === 'NEW_CHAT' || type === 'SEND_PROMPT');
-    const tab = await findGeminiTab(allowCreate);
+    let tab = null;
+    if (Number.isInteger(msg.targetTabId) && msg.targetTabId > 0) {
+      try {
+        const pinned = await chrome.tabs.get(msg.targetTabId);
+        if (pinned && pinned.id && /^https:\/\/gemini\.google\.com\//i.test(pinned.url || '')) {
+          tab = pinned;
+        }
+      } catch (e) { /* pinned tab closed or unavailable */ }
+      if (!tab && msg.strictTargetTab) {
+        if (msg.turnId) {
+          wsSend({
+            type: 'TURN_ERROR',
+            turnId: msg.turnId,
+            code: 'pinned_tab_lost',
+            dispatchPhase: 'preflight_rejected',
+            error: 'Pinned Gemini tab is no longer available; refusing to fall back to another tab.'
+          });
+        } else if (msg.requestId) {
+          wsSend({
+            type: 'COMMAND_ERROR',
+            requestId: msg.requestId,
+            code: 'pinned_tab_lost',
+            error: 'Pinned Gemini tab is no longer available; refusing to fall back to another tab.'
+          });
+        }
+        return;
+      }
+    }
+    if (!tab) {
+      tab = await findGeminiTab(allowCreate);
+    }
     if (!tab || !tab.id) {
       if (msg.turnId) {
         wsSend({
@@ -499,7 +533,7 @@
     try {
       // Ensure the Gemini tab is the active tab within its dedicated browser window
       // (does NOT steal OS foreground focus from agy CLI, but guarantees composer/popover DOM works!)
-      if (!tab.active && (type === 'SEND_PROMPT' || type === 'LIST_MODELS' || type === 'SWITCH_MODEL' || type === 'SWITCH_THINKING' || type === 'SWITCH_CHAT_MODE' || type === 'INSPECT_DOM' || type === 'UPLOAD_ONLY' || type === 'NEW_CHAT')) {
+      if (!tab.active && (type === 'SEND_PROMPT' || type === 'LIST_MODELS' || type === 'SWITCH_MODEL' || type === 'SWITCH_THINKING' || type === 'SWITCH_CHAT_MODE' || type === 'INSPECT_DOM' || type === 'UPLOAD_ONLY' || type === 'NEW_CHAT' || type === 'RENAME_CONVERSATION' || type === 'DELETE_CONVERSATION')) {
         try {
           await chrome.tabs.update(tab.id, { active: true });
           await new Promise(function (r) { setTimeout(r, 250); });
@@ -552,6 +586,7 @@
         wsSend({
           type: 'NEW_CHAT_DONE',
           requestId: msg.requestId || null,
+          tabId: tab.id,
           ok: !!(resp && resp.ok),
           url: (resp && resp.url) || tab.url || '',
           error: (resp && resp.error) || ''
@@ -708,6 +743,36 @@
             error: (clickRes && clickRes.error) || ''
           });
         }
+      } else if (type === 'RENAME_CONVERSATION') {
+        const resp = await ensureContentScriptAndSend(tab, {
+          type: 'BRIDGE_RENAME_CONVERSATION',
+          payload: msg
+        });
+        wsSend({
+          type: 'CONVERSATION_RENAMED',
+          requestId: msg.requestId || null,
+          tabId: tab.id,
+          ok: !!(resp && resp.ok),
+          skipped: !!(resp && resp.skipped),
+          conversationId: (resp && resp.conversationId) || '',
+          title: (resp && resp.title) || '',
+          previousTitle: (resp && resp.previousTitle) || '',
+          error: (resp && resp.error) || ''
+        });
+      } else if (type === 'DELETE_CONVERSATION') {
+        const resp = await ensureContentScriptAndSend(tab, {
+          type: 'BRIDGE_DELETE_CONVERSATION',
+          payload: msg
+        });
+        wsSend({
+          type: 'CONVERSATION_DELETED',
+          requestId: msg.requestId || null,
+          tabId: tab.id,
+          ok: !!(resp && resp.ok),
+          conversationId: (resp && resp.conversationId) || '',
+          url: (resp && resp.url) || tab.url || '',
+          error: (resp && resp.error) || ''
+        });
       } else if (type === 'STOP_TURN') {
         const resp = await ensureContentScriptAndSend(tab, { type: 'BRIDGE_STOP_TURN' });
         wsSend({
@@ -875,6 +940,9 @@
       if (sender && sender.tab) {
         lastTabInfo.tabId = sender.tab.id;
         if (sender.tab.url) lastTabInfo.url = sender.tab.url;
+        if (Number.isInteger(sender.tab.id) && ev.tabId == null) {
+          ev.tabId = sender.tab.id;
+        }
       }
       if (ev.type === 'TAB_READY') {
         if (ev.activeModel) lastTabInfo.activeModel = ev.activeModel;
