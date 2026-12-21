@@ -1768,6 +1768,60 @@ def _resolve_non_interactive_prompt(prompt_arg: Optional[str], stdin_is_tty: boo
     return prompt_arg
 
 
+def send_callback(
+    client: httpx.Client,
+    base_url: str,
+    token: str,
+    target: str,
+    prompt: str,
+    *,
+    caller: str = "",
+    caller_prefix: str = "CLI",
+    wait_lock: float = 30.0,
+    restore_chat: bool = False,
+    apply_prefix: bool = False,
+    json_output: bool = False,
+) -> int:
+    payload = {
+        "target": target,
+        "message": prompt,
+        "caller": caller,
+        "caller_prefix": caller_prefix,
+        "wait_lock_sec": wait_lock,
+        "restore_url": restore_chat,
+        "apply_prefix": apply_prefix,
+    }
+    try:
+        r = client.post(
+            f"{base_url}/api/callback",
+            headers={"x-goog-api-key": token},
+            json=payload,
+            timeout=max(120.0, wait_lock + 620.0),
+        )
+    except Exception as exc:
+        if json_output:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"Callback request failed: {exc}", file=sys.stderr)
+        return 1
+    ct = r.headers.get("content-type", "")
+    data: dict = {"ok": False, "error": r.text}
+    if ct.startswith("application/json"):
+        try:
+            parsed = r.json()
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception:
+            pass
+    if json_output:
+        print(json.dumps(data, ensure_ascii=False))
+    elif r.status_code == 200 and data.get("ok"):
+        print(data.get("reply") or "")
+    else:
+        print(f"Callback failed (HTTP {r.status_code}): {data.get('error') or data}", file=sys.stderr)
+    return 4 if r.status_code == 409 else (0 if (r.status_code == 200 and data.get("ok")) else 1)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone Open-Source TUI CLI for Gemini Web Local Bridge")
     parser.add_argument(
@@ -1785,6 +1839,12 @@ def main() -> int:
         action="store_true",
         help="Emit structured JSON output in non-interactive -p mode",
     )
+    parser.add_argument("--target", "--chat", dest="target", default="", help="Target conversation URL, ID, or title for directed callback")
+    parser.add_argument("--caller", default="", help="Caller tag prepended to callback messages")
+    parser.add_argument("--caller-prefix", dest="caller_prefix", default="CLI", help="Optional prefix before caller tag (default: CLI; pass empty string for [<caller>])")
+    parser.add_argument("--wait-lock", dest="wait_lock", type=float, default=30.0, help="Seconds to wait for anti-collision lock (0 = fail fast with exit 4)")
+    parser.add_argument("--restore-chat", dest="restore_chat", action="store_true", help="Restore previous conversation URL after callback finishes")
+    parser.add_argument("--with-mcp-prefix", dest="with_mcp_prefix", action="store_true", help="Keep @MCP prefix during callback")
     args = parser.parse_args()
 
     base_url, token = load_connection()
@@ -1798,6 +1858,13 @@ def main() -> int:
 
     with httpx.Client(trust_env=False) as client:
         if non_interactive_prompt is not None:
+            if args.target:
+                return send_callback(
+                    client, base_url, token, args.target, non_interactive_prompt,
+                    caller=args.caller, caller_prefix=args.caller_prefix, wait_lock=args.wait_lock,
+                    restore_chat=args.restore_chat, apply_prefix=args.with_mcp_prefix,
+                    json_output=args.json_output,
+                )
             return stream_plain(client, base_url, token, non_interactive_prompt, json_output=args.json_output)
         return run_tui(client, base_url, token)
 

@@ -33,6 +33,7 @@ from bridge.gemini_sse import (
     parse_slash_directive,
 )
 from bridge.media_store import MediaStore
+from bridge.features.callback import run_directed_callback
 from bridge.features.updater import (
     APP_VERSION as BRIDGE_VERSION,
     MIN_EXTENSION_VERSION,
@@ -187,6 +188,7 @@ class BridgeState:
         media_port = int(self.config.get("port") or 18765)
         self.media_store = MediaStore(MEDIA_DIR, base_http_url=f"http://{media_host}:{media_port}")
         self.turn_lock = asyncio.Lock()
+        self.turn_lock_owner: Optional[Dict[str, Any]] = None
         self.extensions: Dict[str, ExtensionConnection] = {}
         self.companions: List[WebSocket] = []
         self.session = SessionMetrics()
@@ -390,6 +392,7 @@ class BridgeState:
                 "has_pending_handoff": bool(self.session.pending_handoff_brief),
                 "last_handoff_path": self.session.last_handoff_path,
                 "busy": self.turn_lock.locked(),
+                "lock_owner": self.turn_lock_owner,
             },
             "usage": self.summarize_usage(),
             "media_count": len(self.media_store.list_media()),
@@ -2526,6 +2529,7 @@ async def api_health() -> JSONResponse:
             "active_profile": state.active_profile_id(),
             "uptime_s": int(time.time() - state.started_at),
             "busy": state.turn_lock.locked(),
+            "lock_owner": state.turn_lock_owner,
         }
     )
 
@@ -3452,6 +3456,19 @@ async def api_handoff() -> JSONResponse:
             "state": state.snapshot(),
         }
     )
+
+
+@app.post("/api/callback")
+async def api_callback(request: Request) -> JSONResponse:
+    """Directed conversation callback with anti-collision turn_lock."""
+    verify_api_auth(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON body must be an object.")
+    return await run_directed_callback(state, execute_web_turn, body)
 
 
 @app.get("/api/media")
