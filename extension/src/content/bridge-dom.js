@@ -230,14 +230,23 @@
   }
 
   function detectComposerOrPageError(container) {
-    // Check snackbars / alert banners / error messages
-    const errorNodes = document.querySelectorAll(
-      '.mat-mdc-snack-bar-label, [role="alert"], .error-message, .rate-limit-banner, .quota-banner, message-error'
+    // Check explicit error nodes (may appear inside a response container) and generic snackbars/alerts.
+    const explicitErrNodes = document.querySelectorAll(
+      '.error-message, .rate-limit-banner, .quota-banner, message-error'
     );
-    for (const el of errorNodes) {
+    const genericAlertNodes = document.querySelectorAll(
+      '.mat-mdc-snack-bar-label, .mat-mdc-snack-bar-container, snack-bar-container, [role="alert"], [role="alertdialog"]'
+    );
+    const excludedAncestor = 'model-response, user-query, message-content, .response-container, [data-model-response-turn-id], [data-message-author-role], [role="dialog"], [role="menu"], [role="listbox"]';
+    const candidates = [];
+    for (const el of explicitErrNodes) candidates.push({ el, explicit: true });
+    for (const el of genericAlertNodes) candidates.push({ el, explicit: false });
+    for (const item of candidates) {
+      const el = item.el;
       if (!isVisible(el)) continue;
+      if (!item.explicit && el.closest && el.closest(excludedAncestor)) continue;
       const txt = normText(el.textContent);
-      if (!txt || txt.length < 6) continue;
+      if (!txt || txt.length < 3) continue;
       const lower = txt.toLowerCase();
       if (/(context\s*length|conversation.*too\s*long|token\s*limit|对话过长|上下文已满|超出长度)/.test(lower)) {
         return { code: 'context_limit', error: txt };
@@ -246,12 +255,12 @@
         emitQuotaNoticeIfNew(txt);
         return { code: 'quota_limit', error: txt };
       }
-      if (/(something\s*went\s*wrong|unable\s*to\s*process|network\s*error|出错|无法处理)/.test(lower)) {
+      if (/(something\s*went\s*wrong|unable\s*to\s*process|unable\s*to\s*connect|network\s*error|couldn't\s*load|failed\s*to\s*load|出了点问题|出错|无法处理|无法连接|网络错误|加载失败|请求失败|发生错误|已离线)/.test(lower)) {
         return { code: 'upstream_error', error: txt };
       }
     }
     if (container) {
-      const errInResp = container.querySelector('.error-container, [data-test-id="error-message"]');
+      const errInResp = container.querySelector('message-error, .error-message, .error-container, [data-test-id="error-message"]');
       if (errInResp && isVisible(errInResp)) {
         const txt = normText(errInResp.textContent);
         if (txt) return { code: 'upstream_error', error: txt };
@@ -2245,7 +2254,7 @@
         if (turnState.cancelled) return;
       }
 
-      const editor = findEditor();
+      let editor = findEditor();
       if (!editor) {
         if (!turnState.cancelled) {
           turnState.emitError(
@@ -2295,8 +2304,49 @@
           const modeBtns = findChatModeButtons();
           const modeEl = want === 'task' ? modeBtns.task : modeBtns.chat;
           if (modeEl && !turnState.cancelled) {
+            const previousEditor = editor;
             dispatchRealClick(modeEl);
             await sleep(220);
+            // Switching Chat <-> Task can re-render or temporarily disable the composer;
+            // wait until the target mode is active (or a new enabled editor mounts) and surface any immediate page error banner cleanly.
+            const rebindDeadline = Date.now() + 3500;
+            const isUsableEditor = (el) => !!(el && (!el.getAttribute || el.getAttribute('aria-disabled') !== 'true'));
+            let freshEditor = null;
+            while (Date.now() < rebindDeadline && !turnState.cancelled) {
+              const switchErr = detectComposerOrPageError(null);
+              if (switchErr) {
+                turnState.emitError(switchErr.code, switchErr.error);
+                return;
+              }
+              const candidate = findEditor();
+              const modeNow = getActiveChatMode().toLowerCase();
+              if (isUsableEditor(candidate) && (candidate !== previousEditor || modeNow === want)) {
+                freshEditor = candidate;
+                break;
+              }
+              await sleep(150);
+            }
+            if (turnState.cancelled) return;
+            if (!freshEditor) {
+              const fallbackCandidate = findEditor();
+              if (isUsableEditor(fallbackCandidate)) {
+                freshEditor = fallbackCandidate;
+              }
+            }
+            if (!freshEditor) {
+              const switchErr = detectComposerOrPageError(null);
+              if (switchErr) {
+                turnState.emitError(switchErr.code, switchErr.error);
+              } else {
+                turnState.emitError(
+                  'no_editor',
+                  'Gemini composer disappeared after switching to ' + want + ' mode. Refresh the page and try again.'
+                );
+              }
+              return;
+            }
+            editor = freshEditor;
+            turnState.editor = editor;
           }
         }
       }
@@ -2433,6 +2483,12 @@
 
       // 5) Stream newly appended response container
       const startedAt = Date.now();
+      const rawFailFast = payload.rollbackFailFastMs;
+      const rollbackFailFastMs = (rawFailFast === 0 || rawFailFast === false)
+        ? 0
+        : Math.max(100, Number(rawFailFast) || 20000);
+      let idleNoTurnSince = 0;
+      let idleNoTurnPolls = 0;
       let targetResp = null;
       let lastText = '';
       let lastRawMd = '';
@@ -2659,23 +2715,55 @@
           ) {
             finish(null, lastText);
           } else if (
+            rollbackFailFastMs > 0 &&
             !stopVisible &&
             !spinning &&
             activeCards.length === 0 &&
-            seenActivity &&
+            !targetResp &&
             !hasResponseContent &&
-            elapsed > 45000 &&
-            idleMs >= 15000
+            countExistingUserTurns() <= existingUserTurns &&
+            getResponseContainers().length <= beforeRespCount
           ) {
-            // Fallback: if Gemini finished without matching primary .markdown selector, grab innerText
-            const fallbackTxt = targetResp ? normText(targetResp.innerText || '') : '';
-            // Never treat a speaker placeholder OR an unapproved permission card prompt as a completed answer.
+            // If Gemini briefly flipped the Stop button and then rolled back the submission
+            // (zero new user turns and zero new response containers across consecutive polls),
+            // fail fast instead of hanging until the 600s turnTimeoutS.
+            idleNoTurnPolls += 1;
+            if (!idleNoTurnSince) {
+              idleNoTurnSince = Date.now();
+            } else if (idleNoTurnPolls >= 3 && Date.now() - idleNoTurnSince >= rollbackFailFastMs) {
+              const rollbackErr = detectComposerOrPageError(null);
+              if (rollbackErr) {
+                finish(Object.assign(new Error(rollbackErr.error), { code: rollbackErr.code }));
+              } else {
+                finish(Object.assign(
+                  new Error('Gemini did not start a response (submission was rolled back or rejected).'),
+                  { code: 'send_failed' }
+                ));
+              }
+              return;
+            }
+          } else {
+            idleNoTurnSince = 0;
+            idleNoTurnPolls = 0;
             if (
-              fallbackTxt &&
-              !/^gemini\s*(?:说|said)\s*[:：]?$/i.test(fallbackTxt) &&
-              !/let gemini use\s+/i.test(fallbackTxt)
+              !stopVisible &&
+              !spinning &&
+              activeCards.length === 0 &&
+              seenActivity &&
+              !hasResponseContent &&
+              elapsed > 45000 &&
+              idleMs >= 15000
             ) {
-              finish(null, fallbackTxt);
+              // Fallback: if Gemini finished without matching primary .markdown selector, grab innerText
+              const fallbackTxt = targetResp ? normText(targetResp.innerText || '') : '';
+              // Never treat a speaker placeholder OR an unapproved permission card prompt as a completed answer.
+              if (
+                fallbackTxt &&
+                !/^gemini\s*(?:说|said)\s*[:：]?$/i.test(fallbackTxt) &&
+                !/let gemini use\s+/i.test(fallbackTxt)
+              ) {
+                finish(null, fallbackTxt);
+              }
             }
           }
         }
