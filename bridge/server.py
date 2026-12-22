@@ -389,6 +389,7 @@ class BridgeState:
                 "hard_warn_tokens": hard_tok,
                 "has_pending_handoff": bool(self.session.pending_handoff_brief),
                 "last_handoff_path": self.session.last_handoff_path,
+                "last_error": self.session.last_error,
                 "busy": self.turn_lock.locked(),
             },
             "usage": self.summarize_usage(),
