@@ -2296,8 +2296,9 @@
       const lastBeforeResp = beforeRespCount ? existingResponses[beforeRespCount - 1] : null;
       const existingUserTurns = countExistingUserTurns();
 
-      // Auto-select preferred Chat/Task mode on a fresh chat landing page (default: task)
-      if (existingUserTurns === 0 && payload.preferredMode && payload.preferredMode !== 'keep') {
+      // Auto-select preferred Chat/Task mode ONLY on a fresh chat landing page (/app), never on an existing /app/<id> thread
+      const isFreshLanding = /^\/(?:u\/\d+\/)?app\/?$/.test((location && location.pathname) || '');
+      if (isFreshLanding && existingUserTurns === 0 && payload.preferredMode && payload.preferredMode !== 'keep') {
         const want = String(payload.preferredMode).toLowerCase();
         const curMode = getActiveChatMode().toLowerCase();
         if ((want === 'task' || want === 'chat') && curMode !== want) {
