@@ -563,13 +563,68 @@
     return { ok: true, chatMode: want === 'task' ? 'Task' : 'Chat' };
   }
 
+  function isReallyVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (typeof isCssVisible === 'function' && !isCssVisible(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function detectPageHealthIssues(editorFound) {
+    try {
+      const host = (location && location.hostname ? String(location.hostname) : '').toLowerCase();
+      if (host && host !== 'gemini.google.com') {
+        return { healthy: false, reason: 'auth_redirect', detail: location.href || host };
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { healthy: false, reason: 'browser_offline', detail: 'navigator.onLine is false' };
+      }
+      if (!editorFound) {
+        const authLinks = document.querySelectorAll(
+          'a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/v3/signin"]'
+        );
+        for (const a of authLinks) {
+          if (!isReallyVisible(a)) continue;
+          if (a.closest('model-response, user-query, message-content, .cdk-overlay-container, [role="dialog"]')) continue;
+          const r = a.getBoundingClientRect();
+          if (r.width < 40 || r.height < 16) continue;
+          return { healthy: false, reason: 'signed_out', detail: normText(a.innerText || a.textContent).slice(0, 80) || 'ServiceLogin link visible' };
+        }
+      }
+      const errRe = /(?:network error|something went wrong|unable to connect|you(?:'re| are) offline|session expired|sign in again|couldn't load|failed to load|网络错误|出了点问题|无法连接|已离线|会话已过期|请重新登录|登录已过期|网络连接已断开|连接中断)/i;
+      const excludedErrAncestor = 'model-response, user-query, message-content, .response-container, [data-model-response-turn-id], [data-message-author-role], .cdk-overlay-container, [role="dialog"], [role="listbox"], [role="menu"]';
+      const scanPageLevelErrors = (selector) => {
+        for (const el of document.querySelectorAll(selector)) {
+          if (!isReallyVisible(el)) continue;
+          if (el.closest(excludedErrAncestor)) continue;
+          const txt = normText(el.innerText || el.textContent).slice(0, 200);
+          if (txt && errRe.test(txt)) {
+            return { healthy: false, reason: 'page_error', detail: txt.slice(0, 120) };
+          }
+        }
+        return null;
+      };
+      const explicitHit = scanPageLevelErrors('message-error, .error-container, [data-test-id="error-message"], .error-message, .rate-limit-banner, .quota-banner');
+      if (explicitHit) return explicitHit;
+      const alertHit = scanPageLevelErrors('[role="alert"], [role="alertdialog"], .mat-mdc-snack-bar-label, .mat-mdc-snack-bar-container, snack-bar-container');
+      if (alertHit) return alertHit;
+    } catch (_e) {
+      return { healthy: true, reason: '', detail: '' };
+    }
+    return { healthy: true, reason: '', detail: '' };
+  }
+
   async function inspectDom(action) {
     const ed = findEditor();
     const picker = findModelPickerButton();
     const modeBtns = findChatModeButtons();
+    const health = detectPageHealthIssues(!!ed);
     const info = {
       url: location.href,
       editorFound: !!ed,
+      pageHealthy: health.healthy,
+      pageIssue: health.reason,
+      pageIssueDetail: health.detail,
       editorTag: ed ? (ed.tagName + '.' + ed.className) : null,
       modelPickerText: getActiveModelLabel(),
       modelPickerTag: picker ? (picker.tagName + '.' + picker.className) : null,
