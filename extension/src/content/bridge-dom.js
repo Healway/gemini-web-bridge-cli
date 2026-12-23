@@ -599,12 +599,18 @@
         return { healthy: false, reason: 'signed_out', detail: normText(a.innerText || a.textContent).slice(0, 80) || 'ServiceLogin link visible' };
       }
       const signedOutRe = /^(?:sign in to save your activity|登录即可保存活动记录)$/i;
-      for (const el of document.querySelectorAll('a, button, span, div')) {
-        if (!isReallyVisible(el) || el.children.length > 1) continue;
-        if (el.closest('model-response, user-query, message-content, .response-container, .cdk-overlay-container, [role="dialog"]')) continue;
-        const txt = normText(el.innerText || el.textContent);
-        if (txt && txt.length <= 48 && signedOutRe.test(txt)) {
-          return { healthy: false, reason: 'signed_out', detail: txt };
+      const navRoots = document.querySelectorAll('nav, aside, bard-sidenav, [role="navigation"]');
+      for (const root of navRoots) {
+        for (const el of root.querySelectorAll('a, button, span, div')) {
+          if (el.children.length > 1) continue;
+          const raw = el.textContent;
+          if (!raw || raw.length > 80) continue;
+          const txt = normText(raw);
+          if (!txt || txt.length > 48 || !signedOutRe.test(txt)) continue;
+          if (el.closest('model-response, user-query, message-content, .response-container, .cdk-overlay-container, [role="dialog"]')) continue;
+          if (isReallyVisible(el)) {
+            return { healthy: false, reason: 'signed_out', detail: txt };
+          }
         }
       }
       const errRe = /(?:network error|something went wrong|unable to connect|you(?:'re| are) offline|session expired|sign in again|couldn't load|failed to load|网络错误|出了点问题|无法连接|已离线|会话已过期|请重新登录|登录已过期|网络连接已断开|连接中断)/i;
