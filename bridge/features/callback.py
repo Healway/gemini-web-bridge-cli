@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -47,10 +48,10 @@ def urls_match_target(current_url: str, target_norm: str) -> bool:
 def format_callback_message(message: str, caller: str = "", caller_prefix: str = "CLI") -> str:
     """Prepend [<prefix>·<caller>] (or [<caller>] when prefix is empty) unless already present."""
     msg = str(message or "").strip()
-    tag = str(caller or "").strip()
+    tag = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(caller or "")).strip()[:48]
     if not msg or not tag:
         return msg
-    prefix = str(caller_prefix or "").strip()
+    prefix = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(caller_prefix or "")).strip()[:24]
     header = f"[{prefix}·{tag}]" if prefix else f"[{tag}]"
     if not msg.startswith(header):
         return f"{header} {msg}"
@@ -85,7 +86,7 @@ def _parse_bool(val: Any, default: bool = False) -> bool:
             return True
         if s in ("false", "0", "no", "off", ""):
             return False
-    return bool(val)
+    return default
 
 
 async def run_directed_callback(
@@ -113,7 +114,7 @@ async def run_directed_callback(
         wait_lock_sec = float(0.0 if raw_wait is None or raw_wait == "" else raw_wait)
     except (TypeError, ValueError):
         return JSONResponse({"ok": False, "error": "invalid_wait_lock_sec"}, status_code=400)
-    if wait_lock_sec < 0:
+    if not math.isfinite(wait_lock_sec) or wait_lock_sec < 0:
         return JSONResponse({"ok": False, "error": "invalid_wait_lock_sec"}, status_code=400)
 
     restore_url = _parse_bool(body.get("restore_url"), False)
