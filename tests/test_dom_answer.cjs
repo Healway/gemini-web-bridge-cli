@@ -431,10 +431,233 @@ async function testConversationLifecycleDom() {
   assert.equal(dStuck.deleted, false);
 }
 
+async function waitForEvent(events, pred, timeoutMs = 2500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const hit = events.find(pred);
+    if (hit) return hit;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  return events.find(pred) || null;
+}
+
+function createTurnHarness({ switchDelayMs = 0, pageErrorText = '', slowReplyMs = 0, slowReplyText = '' } = {}) {
+  const events = [];
+  let listener = null;
+  let switchedToTask = false;
+  let modeActive = 'chat';
+  let stopVisible = false;
+  const responses = [];
+
+  const chatEditor = makeElement('div');
+  chatEditor.className = 'ql-editor';
+  chatEditor.attrs['contenteditable'] = 'true';
+
+  const taskEditor = makeElement('div');
+  taskEditor.className = 'ql-editor';
+  taskEditor.attrs['contenteditable'] = 'true';
+
+  const chatBtn = makeElement('button');
+  chatBtn.textContent = 'Chat';
+  chatBtn.attrs['aria-pressed'] = 'true';
+  chatBtn.getBoundingClientRect = () => ({ left: 100, top: 200, width: 60, height: 36 });
+
+  const taskBtn = makeElement('button');
+  taskBtn.textContent = 'Task';
+  taskBtn.attrs['aria-pressed'] = 'false';
+  taskBtn.getBoundingClientRect = () => ({ left: 170, top: 200, width: 60, height: 36 });
+  taskBtn.click = () => {
+    const completeSwitch = () => {
+      switchedToTask = true;
+      modeActive = 'task';
+      chatBtn.attrs['aria-pressed'] = 'false';
+      taskBtn.attrs['aria-pressed'] = 'true';
+      chatEditor.isConnected = false;
+    };
+    if (switchDelayMs > 0) {
+      setTimeout(completeSwitch, switchDelayMs);
+    } else {
+      completeSwitch();
+    }
+  };
+
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送';
+  sendBtn.click = () => {
+    stopVisible = true;
+    setTimeout(() => { stopVisible = false; }, 300);
+    if (slowReplyMs > 0) {
+      setTimeout(() => {
+        const resp = makeElement('model-response');
+        const md = makeElement('div');
+        md.className = 'markdown';
+        const reply = slowReplyText || 'delayed ok';
+        md.textContent = reply;
+        md.innerText = reply;
+        md.childNodes = [{ nodeType: 3, nodeValue: reply, textContent: reply }];
+        resp.children = [md];
+        resp.childNodes = [md];
+        resp.textContent = reply;
+        resp.innerText = reply;
+        resp.querySelector = (s) => (s && (s.includes('markdown') || s.includes('message-content')) ? md : null);
+        resp.querySelectorAll = (s) => (s && (s.includes('markdown') || s.includes('message-content')) ? [md] : []);
+        responses.push(resp);
+      }, slowReplyMs);
+    }
+  };
+
+  const stopBtn = makeElement('button');
+  stopBtn.attrs['aria-label'] = '停止生成';
+
+  const snackbar = makeElement('div');
+  snackbar.className = 'mat-mdc-snack-bar-label';
+
+  let activeEditor = chatEditor;
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') {
+          activeEditor.innerText = '';
+          activeEditor.textContent = '';
+        } else if (cmd === 'insertText') {
+          activeEditor.innerText += String(val || '');
+          activeEditor.textContent += String(val || '');
+        }
+        return true;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('contenteditable="true"')) {
+          activeEditor = switchedToTask ? taskEditor : chatEditor;
+          return [activeEditor];
+        }
+        if (sel.includes('mat-button-toggle')) return [chatBtn, taskBtn];
+        if (sel.includes('aria-label*="发送"') || sel.includes('button.send-button')) {
+          return stopVisible ? [stopBtn] : [sendBtn];
+        }
+        if (sel.includes('aria-label*="Stop"') || sel.includes('aria-label*="停止"')) {
+          return stopVisible ? [stopBtn] : [];
+        }
+        if (sel.includes('model-response') && !sel.includes('mat-mdc-snack-bar')) {
+          return responses;
+        }
+        if (sel.includes('mat-mdc-snack-bar-label') && pageErrorText) {
+          snackbar.textContent = pageErrorText;
+          snackbar.innerText = pageErrorText;
+          return [snackbar];
+        }
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Promise,
+  };
+  vm.runInNewContext(source, context);
+  return { events, listener, chatEditor, taskEditor, getSwitched: () => switchedToTask, getMode: () => modeActive };
+}
+
+// 4) Task-mode switch re-binds editor (even with async DOM swap) & rolled-back submission fails fast
+async function testModeSwitchAndRollbackFailFast() {
+  // Case A: Chat -> Task async DOM swap (350ms > 220ms initial sleep) re-binds Task editor & fails fast on rollback
+  const hA = createTurnHarness({ switchDelayMs: 350 });
+  hA.listener(
+    {
+      type: 'BRIDGE_SEND_PROMPT',
+      payload: {
+        turnId: 'turn_rollback_1',
+        text: 'hello task mode',
+        preferredMode: 'task',
+        settleMs: 100,
+        turnTimeoutS: 60,
+        rollbackFailFastMs: 250,
+      },
+    },
+    {},
+    () => {},
+  );
+  const errEv = await waitForEvent(hA.events, (e) => e.type === 'TURN_ERROR' && e.turnId === 'turn_rollback_1', 2500);
+  assert.equal(hA.getSwitched(), true, 'should click Task mode button and wait for async swap');
+  assert.equal(hA.taskEditor.innerText, 'hello task mode', 'prompt must be written into re-bound Task editor, not stale Chat editor');
+  assert.equal(hA.chatEditor.innerText, '', 'stale Chat editor must not receive prompt text');
+  assert.ok(errEv, 'rolled-back submission must emit TURN_ERROR instead of hanging until turnTimeoutS');
+  assert.equal(errEv.code, 'send_failed');
+
+  // Case B: Isolated context — Chinese "出了点问题" banner triggers upstream_error
+  const hB = createTurnHarness({ pageErrorText: '出了点问题。请刷新并重试。' });
+  hB.listener(
+    {
+      type: 'BRIDGE_SEND_PROMPT',
+      payload: {
+        turnId: 'turn_zh_err_2',
+        text: 'hello zh error',
+        preferredMode: 'keep',
+        settleMs: 100,
+        turnTimeoutS: 60,
+        rollbackFailFastMs: 250,
+      },
+    },
+    {},
+    () => {},
+  );
+  const zhErr = await waitForEvent(hB.events, (e) => e.type === 'TURN_ERROR' && e.turnId === 'turn_zh_err_2', 2500);
+  assert.ok(zhErr, 'Chinese error banner must emit TURN_ERROR');
+  assert.equal(zhErr.code, 'upstream_error');
+  assert.ok(zhErr.error.includes('出了点问题'));
+
+  // Case C: rollbackFailFastMs: 0 explicitly disables fail-fast so slow replies succeed
+  const hC = createTurnHarness({ slowReplyMs: 450, slowReplyText: 'slow answer ok' });
+  hC.listener(
+    {
+      type: 'BRIDGE_SEND_PROMPT',
+      payload: {
+        turnId: 'turn_slow_ok_3',
+        text: 'hello slow',
+        preferredMode: 'keep',
+        settleMs: 100,
+        turnTimeoutS: 60,
+        rollbackFailFastMs: 0,
+      },
+    },
+    {},
+    () => {},
+  );
+  const doneEv = await waitForEvent(hC.events, (e) => e.type === 'TURN_DONE' && e.turnId === 'turn_slow_ok_3', 5000);
+  assert.ok(doneEv, 'disabled rollbackFailFastMs must allow slow response to complete');
+  assert.equal(doneEv.finalText, 'slow answer ok');
+}
+
 (async () => {
   await testEarlyCancelBeforeSend();
   await testLateReflowBeforeTurnDone();
   await testConversationLifecycleDom();
+  await testModeSwitchAndRollbackFailFast();
 })().catch((err) => {
   console.error(err);
   process.exit(1);
