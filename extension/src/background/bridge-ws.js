@@ -260,6 +260,9 @@
       userTurns: (tabStatus && typeof tabStatus.userTurns === 'number') ? tabStatus.userTurns : 0,
       aaStats: aaStats,
       editorReady: !!(tabStatus && tabStatus.editorReady),
+      pageHealthy: tabStatus ? (tabStatus.pageHealthy !== false) : true,
+      pageIssue: (tabStatus && tabStatus.pageIssue) || '',
+      pageIssueDetail: (tabStatus && tabStatus.pageIssueDetail) || '',
       capabilities: {
         guarded_mcp_turn: true,
         rename_conversation: true,

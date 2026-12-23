@@ -191,3 +191,34 @@ def test_api_callback_error_and_validation_cases():
         assert body["ok"] is False
         assert "turn timed out" in body["error"]
         assert srv.state.turn_lock.locked() is False
+
+
+def test_callback_rejects_unhealthy_signed_out_page():
+    from types import SimpleNamespace
+    import asyncio
+    from bridge.features.callback import run_directed_callback
+
+    called = False
+    async def fake_turn(*args, **kwargs):
+        nonlocal called
+        called = True
+        yield {"kind": "done", "final_text": "should not run"}
+
+    ext = SimpleNamespace(
+        url="https://gemini.google.com/app",
+        page_healthy=False,
+        page_issue="signed_out",
+        page_issue_detail="登录",
+    )
+    st = SimpleNamespace(
+        turn_lock=asyncio.Lock(),
+        turn_lock_owner=None,
+        get_active_extension=lambda: ext,
+    )
+    resp = asyncio.run(run_directed_callback(st, fake_turn, {
+        "target": "https://gemini.google.com/app/abc123def456",
+        "message": "ping",
+        "caller": "DSH",
+    }))
+    assert resp.status_code == 503
+    assert not called
