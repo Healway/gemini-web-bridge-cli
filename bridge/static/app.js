@@ -256,10 +256,17 @@
     const connected = !!st.extension_connected;
 
     // Header
-    $('wsDot').classList.toggle('online', connected);
+    const pageUnhealthy = !!(connected && ext && ext.page_healthy === false);
+    $('wsDot').classList.toggle('online', connected && !pageUnhealthy);
     const wsBadge = $('wsBadge');
-    wsBadge.textContent = connected ? tr('wsConnected') : tr('wsOffline');
-    wsBadge.className = 'pill ' + (connected ? 'ok' : 'err');
+    if (pageUnhealthy) {
+      const issue = ext.page_issue || 'unhealthy';
+      wsBadge.textContent = issue === 'signed_out' ? 'Signed out' : ('Page issue: ' + issue);
+      wsBadge.className = 'pill err';
+    } else {
+      wsBadge.textContent = connected ? tr('wsConnected') : tr('wsOffline');
+      wsBadge.className = 'pill ' + (connected ? 'ok' : 'err');
+    }
 
     const aa = (ext && ext.aa_stats) || {};
     $('aaBadge').textContent = `AA: ${aa.todayClicks || 0}/${aa.totalClicks || 0}`;

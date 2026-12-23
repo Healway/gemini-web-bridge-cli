@@ -155,6 +155,9 @@ class ExtensionConnection:
     chat_mode: str = ""
     aa_stats: Dict[str, Any] = field(default_factory=lambda: {"totalClicks": 0, "todayClicks": 0})
     editor_ready: bool = False
+    page_healthy: bool = True
+    page_issue: str = ""
+    page_issue_detail: str = ""
     capabilities: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -212,7 +215,7 @@ class BridgeState:
         matching = [c for c in self.extensions.values() if c.profile_id == target_profile]
         if not matching:
             return None
-        matching.sort(key=lambda c: (c.editor_ready, bool(c.url), c.last_seen), reverse=True)
+        matching.sort(key=lambda c: (getattr(c, "page_healthy", True), c.editor_ready, bool(c.url), c.last_seen), reverse=True)
         return matching[0]
 
     def resolve_prefix_settings(self) -> Dict[str, Any]:
@@ -356,6 +359,9 @@ class BridgeState:
                     "url": c.url,
                     "active_model": c.active_model,
                     "editor_ready": c.editor_ready,
+                    "page_healthy": getattr(c, "page_healthy", True),
+                    "page_issue": getattr(c, "page_issue", ""),
+                    "page_issue_detail": getattr(c, "page_issue_detail", ""),
                 }
                 for c in self.extensions.values()
             ],
@@ -373,6 +379,9 @@ class BridgeState:
                     "chat_mode": ext.chat_mode,
                     "aa_stats": ext.aa_stats,
                     "editor_ready": ext.editor_ready,
+                    "page_healthy": getattr(ext, "page_healthy", True),
+                    "page_issue": getattr(ext, "page_issue", ""),
+                    "page_issue_detail": getattr(ext, "page_issue_detail", ""),
                 }
                 if ext
                 else None
@@ -2418,6 +2427,10 @@ async def extension_websocket(ws: WebSocket) -> None:
                     if state.session.est_input_tokens == 0:
                         state.session.est_input_tokens = msg["userTurns"] * 1200
                 conn.editor_ready = bool(msg.get("editorReady", conn.editor_ready))
+                if "pageHealthy" in msg:
+                    conn.page_healthy = bool(msg.get("pageHealthy"))
+                    conn.page_issue = str(msg.get("pageIssue") or "")
+                    conn.page_issue_detail = str(msg.get("pageIssueDetail") or "")
                 if isinstance(msg.get("capabilities"), dict):
                     conn.capabilities = dict(msg["capabilities"])
                 req_id = msg.get("requestId")
@@ -2460,6 +2473,16 @@ async def extension_websocket(ws: WebSocket) -> None:
                         conn.available_thinking_levels = [str(x) for x in msg["levels"]]
                 elif mtype == "CHAT_MODE_RESULT" and msg.get("chatMode"):
                     conn.chat_mode = str(msg["chatMode"])
+                elif mtype == "DOM_INSPECT_RESULT" and isinstance(msg.get("data"), dict):
+                    d = msg["data"]
+                    if "pageHealthy" in d:
+                        conn.page_healthy = bool(d.get("pageHealthy"))
+                        conn.page_issue = str(d.get("pageIssue") or "")
+                        conn.page_issue_detail = str(d.get("pageIssueDetail") or "")
+                    if "editorFound" in d:
+                        conn.editor_ready = bool(d.get("editorFound"))
+                    if d.get("url"):
+                        conn.url = str(d["url"])
                 req_id = msg.get("requestId")
                 if req_id and req_id in state.pending_requests and not state.pending_requests[req_id].done():
                     state.pending_requests[req_id].set_result(msg)
