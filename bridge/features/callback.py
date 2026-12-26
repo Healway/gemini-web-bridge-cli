@@ -116,8 +116,7 @@ async def recheck_extension_page_health(state: Any, ext: Any, timeout_s: float =
                         await bcast({"type": "STATE", "state": snap()})
                 return healthy
         except Exception as exc:
-            import logging
-            logging.getLogger("gemini_bridge").warning("Live page health re-check failed: %s", exc)
+            logger.warning("Live page health re-check failed: %s", exc)
     return False
 
 

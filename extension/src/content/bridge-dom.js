@@ -2918,7 +2918,7 @@
             return;
           }
           const curHref = (typeof location !== 'undefined' && location.href) ? String(location.href) : '';
-          if (beforeSendUrl && curHref && curHref !== beforeSendUrl) {
+          if (beforeSendUrl && curHref && curHref !== beforeSendUrl && extractConversationIdFromUrl(curHref)) {
             acked = true;
             break;
           }
