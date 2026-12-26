@@ -115,9 +115,9 @@
       const tabs = await chrome.tabs.query({
         url: ['https://gemini.google.com/*', 'https://*.gemini.google.com/*']
       });
-      // Usage/settings pages can be open too, but only /app tabs have a composer.
+      // Usage/settings/agent pages can be open too, but only /app tabs (incl. /u/N/app) have a standard composer.
       const appTabs = (tabs || []).filter(function (t) {
-        return /^https:\/\/([^/]+\.)?gemini\.google\.com\/app(?:[/?#]|$)/i.test(t.url || '');
+        return /^https:\/\/([^/]+\.)?gemini\.google\.com\/(?:u\/\d+\/)?app(?:[/?#]|$)/i.test(t.url || '');
       });
       if (appTabs.length) {
         // Prefer active tab in current window, then any active tab, then /app tab, then most recently accessed
@@ -514,6 +514,18 @@
       tab = await findGeminiTab(allowCreate);
     }
     if (!tab || !tab.id) {
+      let nonAppUrl = '';
+      if (!msg.turnId && type === 'INSPECT_DOM') {
+        try {
+          const allGem = await chrome.tabs.query({
+            url: ['https://gemini.google.com/*', 'https://*.gemini.google.com/*']
+          });
+          if (allGem && allGem.length) {
+            const firstGem = allGem.find(function (t) { return t && t.active && t.url; }) || allGem[0];
+            nonAppUrl = (firstGem && firstGem.url) || '';
+          }
+        } catch (e) { /* ignore */ }
+      }
       if (msg.turnId) {
         wsSend({
           type: 'TURN_ERROR',
@@ -521,6 +533,13 @@
           code: 'no_tab',
           dispatchPhase: 'preflight_rejected',
           error: 'No https://gemini.google.com tab found in Chrome profile.'
+        });
+      } else if (msg.requestId && nonAppUrl) {
+        wsSend({
+          type: 'COMMAND_ERROR',
+          requestId: msg.requestId,
+          code: 'not_on_app_page',
+          error: 'Gemini browser is on a non-/app page (' + nonAppUrl + '); switch to https://gemini.google.com/app'
         });
       } else if (msg.requestId) {
         wsSend({
@@ -947,7 +966,7 @@
           ev.tabId = sender.tab.id;
         }
       }
-      if (ev.type === 'TAB_READY') {
+      if (ev.type === 'TAB_READY' || ev.type === 'HEALTH_CHANGED') {
         if (ev.activeModel) lastTabInfo.activeModel = ev.activeModel;
         if (Array.isArray(ev.availableModels) && ev.availableModels.length) {
           lastTabInfo.availableModels = ev.availableModels;

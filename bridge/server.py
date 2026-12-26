@@ -1360,6 +1360,12 @@ async def _apply_post_turn_lifecycle(
     return meta
 
 
+async def _ensure_extension_page_healthy(ext: Optional[ExtensionConnection]) -> bool:
+    """Return True if extension page looks healthy; if marked unhealthy, do one quick live re-check."""
+    from bridge.features.callback import recheck_extension_page_health
+    return await recheck_extension_page_health(state, ext, timeout_s=3.5)
+
+
 async def stream_turn_chunks(
     body: Dict[str, Any],
     model_alias: str,
@@ -1427,6 +1433,21 @@ async def stream_turn_chunks(
                         "dispatch_outcome": "preflight_rejected",
                         "request_id": req_id,
                         "error": "Connected extension does not advertise guarded_mcp_turn capability.",
+                    }
+                }
+                return
+            if not await _ensure_extension_page_healthy(ext):
+                issue = str(getattr(ext, "page_issue", "") or "unhealthy")
+                detail = str(getattr(ext, "page_issue_detail", "") or "")
+                err_code = "relogin_required" if issue in ("signed_out", "auth_redirect") else "page_unhealthy"
+                state.session.last_error = f"[{err_code}] Gemini Web page unhealthy ({issue}): {detail}"
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                yield {
+                    "guarded_error": {
+                        "error_code": err_code,
+                        "dispatch_outcome": "preflight_rejected",
+                        "request_id": req_id,
+                        "error": f"Gemini Web page is unhealthy ({issue}): {detail}",
                     }
                 }
                 return
@@ -1840,6 +1861,18 @@ async def stream_turn_chunks(
         if ext is None:
             yield build_gemini_chunk(
                 "**Gemini Web Bridge is not connected.** The selected profile is offline.",
+                finish_reason="STOP",
+                model_version=model_alias,
+            )
+            return
+        if not await _ensure_extension_page_healthy(ext):
+            issue = str(getattr(ext, "page_issue", "") or "unhealthy")
+            detail = str(getattr(ext, "page_issue_detail", "") or "")
+            err_code = "relogin_required" if issue in ("signed_out", "auth_redirect") else "page_unhealthy"
+            state.session.last_error = f"[{err_code}] Gemini Web page unhealthy ({issue}): {detail}"
+            await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            yield build_gemini_chunk(
+                f"**Gemini Web Error (`{err_code}`):** Gemini Web session appears disconnected or unhealthy (`{issue}`: {detail}). Please restore the browser window and verify sign-in.",
                 finish_reason="STOP",
                 model_version=model_alias,
             )
@@ -2543,13 +2576,18 @@ async def companion_websocket(ws: WebSocket) -> None:
 
 @app.get("/api/health")
 async def api_health() -> JSONResponse:
+    ext = state.get_active_extension()
     return JSONResponse(
         {
             "ok": True,
             "pid": os.getpid(),
             "version": BRIDGE_VERSION,
             "min_extension_version": MIN_EXTENSION_VERSION,
-            "extension_connected": state.get_active_extension() is not None,
+            "extension_connected": ext is not None,
+            "editor_ready": bool(getattr(ext, "editor_ready", False)) if ext is not None else False,
+            "page_healthy": bool(getattr(ext, "page_healthy", True)) if ext is not None else False,
+            "page_issue": str(getattr(ext, "page_issue", "") or "") if ext is not None else "",
+            "page_issue_detail": str(getattr(ext, "page_issue_detail", "") or "") if ext is not None else "",
             "active_profile": state.active_profile_id(),
             "uptime_s": int(time.time() - state.started_at),
             "busy": state.turn_lock.locked(),

@@ -374,12 +374,33 @@ def stream_plain(
                             if not json_output:
                                 sys.stdout.write(txt)
                                 sys.stdout.flush()
+        full_answer = "".join(answer_chunks)
+        stripped_answer = full_answer.lstrip()
+        is_bridge_error = stripped_answer.startswith("**Gemini Web Error (") or stripped_answer.startswith(
+            "**Gemini Web Bridge is not connected.**"
+        )
+        if is_bridge_error:
+            if json_output:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "error": stripped_answer,
+                            "answer": full_answer,
+                            "thoughts": "".join(thought_chunks),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print()
+            return 1
         if json_output:
             print(
                 json.dumps(
                     {
                         "ok": True,
-                        "answer": "".join(answer_chunks),
+                        "answer": full_answer,
                         "thoughts": "".join(thought_chunks),
                     },
                     ensure_ascii=False,
