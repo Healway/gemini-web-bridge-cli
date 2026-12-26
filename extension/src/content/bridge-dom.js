@@ -20,6 +20,12 @@
 
   let activeTurn = null;
   let lastQuotaBannerText = '';
+  const pageBootAt = Date.now();
+  let lastEmittedHealthKey = '';
+
+  function getPageBootAt() {
+    return typeof root.__GEMINI_BRIDGE_BOOT_AT__ === 'number' ? root.__GEMINI_BRIDGE_BOOT_AT__ : pageBootAt;
+  }
 
   function sleep(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
@@ -502,6 +508,29 @@
         continue;
       }
       const clickTarget = el.closest('button, a, mat-button-toggle, [role="tab"], [role="radio"], [role="button"], label') || el;
+      // Never mistake sidebar conversation links/labels or chat message bodies for Chat/Task mode pills.
+      if (safeClosest(clickTarget, 'nav, aside, bard-sidenav, side-navigation-content, conversations-list, .conversation-items-container, [data-test-id="conversation"], .conversation, [role="navigation"], model-response, user-query, message-content, .response-container')) {
+        continue;
+      }
+      if (clickTarget.tagName === 'A' && /\/app\/[a-zA-Z0-9_-]+/i.test(String((clickTarget.getAttribute && clickTarget.getAttribute('href')) || ''))) {
+        continue;
+      }
+      if (clickTarget !== el) {
+        const ctRect = safeGetRect(clickTarget);
+        if (!ctRect || ctRect.width < 20 || ctRect.width > 220 || ctRect.height < 16 || ctRect.height > 76) {
+          continue;
+        }
+        try {
+          const ctClone = clickTarget.cloneNode(true);
+          if (ctClone && ctClone.querySelectorAll) {
+            ctClone.querySelectorAll('mat-icon, svg, .mat-icon').forEach(function (n) {
+              if (n && n.remove) n.remove();
+            });
+          }
+          const ctTxt = normText((ctClone && ctClone.textContent) || '').toLowerCase();
+          if (ctTxt !== rawTxt) continue;
+        } catch (_e) { continue; }
+      }
       if ((rawTxt === 'chat' || rawTxt === '对话' || rawTxt === '聊天') && !out.chat) {
         out.chat = clickTarget;
       } else if ((rawTxt === 'task' || rawTxt === '任务') && !out.task) {
@@ -579,14 +608,235 @@
     return r.width > 0 && r.height > 0;
   }
 
+  const EXCLUDED_CHAT_BODY_SEL = 'model-response, user-query, message-content, .response-container, [data-model-response-turn-id], [data-message-author-role], .cdk-overlay-container, [role="dialog"], [role="menu"], [role="listbox"]';
+
+  const RESERVED_APP_SLUGS = new Set([
+    'settings', 'usage', 'download', 'library', 'scheduled', 'students',
+    'notebook', 'notebooks', 'gems', 'gem', 'agent', 'agents',
+    'mystuff', 'my_stuff', 'saved-info', 'saved_info', 'extensions', 'apps',
+    'updates', 'public', 'explore', 'search', 'activity', 'help', 'faq',
+    'privacy', 'terms', 'images', 'billing', 'upgrade', 'pro', 'advanced',
+    'workspace'
+  ]);
+
+  const STATIC_NAV_LABEL_RE = /^(?:gemini|agent|agents|all|all chats|recent|new chat|start new chat|library|images|scheduled|students|more|more options|notebooks|new notebook|gems|explore gems|my stuff|activity|settings|settings & help|filter|search|全部|最近|发起新对话|新对话|新建对话|库|图片|已安排|学生|更多|更多选项|笔记本|新建笔记本|探索\s*gem|设置|设置和帮助|活动记录|过滤|搜索|搜索对话内容)$/i;
+
+  function isNotebookElement(el) {
+    if (!el) return false;
+    try {
+      const href = String((el.getAttribute && el.getAttribute('href')) || '').toLowerCase();
+      if (href.indexOf('/notebook') !== -1 || href.indexOf('/gems') !== -1) return true;
+      const row = el.closest ? el.closest('[role="listitem"], li, side-nav-entry-button, a') : null;
+      if (row && row.querySelector && row.querySelector('button[aria-label*="笔记本"], button[aria-label*="notebook" i]')) {
+        return true;
+      }
+      if (el.querySelector && el.querySelector('button[aria-label*="笔记本"], button[aria-label*="notebook" i]')) {
+        return true;
+      }
+    } catch (_e) { /* ignore */ }
+    return false;
+  }
+
+  function safeQueryAll(rootNode, selector) {
+    try {
+      return rootNode && rootNode.querySelectorAll ? Array.from(rootNode.querySelectorAll(selector)) : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function safeClosest(el, selector) {
+    try {
+      return el && el.closest ? el.closest(selector) : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function safeGetRect(el) {
+    try {
+      return el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function inspectSidebarHealth() {
+    let domCount = 0;
+    let visibleCount = 0;
+    const seenKeys = new Set();
+
+    // A) Standard <a href="/app/<id>"> conversation links
+    const links = safeQueryAll(document, 'a[href*="/app/"]');
+    for (const a of links) {
+      if (safeClosest(a, EXCLUDED_CHAT_BODY_SEL)) continue;
+      if (isNotebookElement(a)) continue;
+      const href = String((a.getAttribute && a.getAttribute('href')) || '');
+      const m = href.match(/\/app\/([a-zA-Z0-9_-]{8,})(?:[/?#]|$)/);
+      if (!m) continue;
+      const slug = m[1].toLowerCase();
+      if (RESERVED_APP_SLUGS.has(slug)) continue;
+      const key = 'id:' + slug;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      domCount += 1;
+      if (isCssVisible(a)) visibleCount += 1;
+    }
+
+    // B) Fallback: non-<a> sidebar conversation rows
+    const rowSel = '[data-test-id="conversation"], .conversation, conversations-list [role="listitem"], conversations-list [role="button"], .conversation-items-container [role="button"], .conversation-items-container a';
+    const rows = safeQueryAll(document, rowSel);
+    for (const row of rows) {
+      if (safeClosest(row, EXCLUDED_CHAT_BODY_SEL)) continue;
+      if (isNotebookElement(row)) continue;
+      let innerLink = null;
+      if (row.matches && row.matches('a[href*="/app/"]')) {
+        innerLink = row;
+      } else if (row.querySelector) {
+        innerLink = row.querySelector('a[href*="/app/"]');
+      }
+      if (innerLink) {
+        const href = String((innerLink.getAttribute && innerLink.getAttribute('href')) || '');
+        const m = href.match(/\/app\/([a-zA-Z0-9_-]{8,})(?:[/?#]|$)/);
+        if (m) {
+          const slug = m[1].toLowerCase();
+          if (RESERVED_APP_SLUGS.has(slug) || seenKeys.has('id:' + slug)) continue;
+          seenKeys.add('id:' + slug);
+          domCount += 1;
+          if (isCssVisible(row)) visibleCount += 1;
+          continue;
+        }
+      }
+      let title = '';
+      try {
+        const clone = row.cloneNode(true);
+        if (clone && clone.querySelectorAll) {
+          clone.querySelectorAll('mat-icon, svg, button').forEach(function (n) {
+            if (n && n.remove) n.remove();
+          });
+        }
+        title = normText((clone && (clone.textContent || clone.innerText)) || '');
+      } catch (_e) {
+        title = normText(row.textContent || row.innerText || '');
+      }
+      if (!title || title.length < 2) continue;
+      if (STATIC_NAV_LABEL_RE.test(title) || /^google\s*(?:账号|account)/i.test(title)) continue;
+      const tKey = 'title:' + title.toLowerCase();
+      if (seenKeys.has(tKey)) continue;
+      seenKeys.add(tKey);
+      domCount += 1;
+      if (isCssVisible(row)) visibleCount += 1;
+    }
+
+    // C) Fallback: conversation row action menu buttons (e.g., "<title> 的更多选项")
+    if (visibleCount === 0) {
+      const actionBtnSel = '[data-test-id="actions-menu-button"], button[aria-label*="的更多选项"], button[aria-label*="More options for" i], button[aria-label*="Conversation options" i]';
+      const btns = safeQueryAll(document, actionBtnSel);
+      for (const btn of btns) {
+        if (safeClosest(btn, EXCLUDED_CHAT_BODY_SEL)) continue;
+        const aria = normText((btn.getAttribute && btn.getAttribute('aria-label')) || '');
+        if (/笔记本|notebook/i.test(aria)) continue;
+        if (/^(?:更多选项|more options|more actions|options)$/i.test(aria)) continue;
+        if (isCssVisible(btn)) {
+          domCount += 1;
+          visibleCount += 1;
+        }
+      }
+    }
+
+    // Guard 1: Initial load grace period or visible spinner in sidebar
+    let loading = false;
+    try {
+      if (typeof document !== 'undefined' && document.readyState && document.readyState !== 'complete') {
+        loading = true;
+      }
+      if (!loading && (Date.now() - getPageBootAt()) < 8000) {
+        loading = true;
+      }
+      if (!loading) {
+        const navRoots = safeQueryAll(document, 'nav, aside, bard-sidenav, side-navigation-content, conversations-list, [role="navigation"]');
+        const spinnerSel = 'mat-progress-spinner, mat-spinner, [role="progressbar"], .loading-spinner, [data-test-id*="loading"]';
+        for (const nr of navRoots) {
+          for (const sp of safeQueryAll(nr, spinnerSel)) {
+            if (isCssVisible(sp)) {
+              loading = true;
+              break;
+            }
+          }
+          if (loading) break;
+        }
+      }
+    } catch (_e) { /* ignore */ }
+
+    // Guard 2: User manually collapsed the "All / 全部" section
+    let allSectionCollapsed = false;
+    try {
+      const secBtns = safeQueryAll(document, 'button, [role="button"]');
+      for (const btn of secBtns) {
+        if (!isCssVisible(btn)) continue;
+        const aria = normText((btn.getAttribute && btn.getAttribute('aria-label')) || '');
+        const txt = normText(btn.innerText || btn.textContent || '');
+        const isAllBtn =
+          /^(?:all|all chats|recent|全部|最近)$/i.test(txt) ||
+          /展开\/收起[“"]?(?:全部|all)[”"]?|expand\/collapse.*all/i.test(aria);
+        if (!isAllBtn) continue;
+        const ctrl = safeClosest(btn, 'button, [role="button"]') || btn;
+        const expanded = ctrl.getAttribute ? ctrl.getAttribute('aria-expanded') : null;
+        if (expanded === 'false') {
+          allSectionCollapsed = true;
+          break;
+        }
+      }
+    } catch (_e) { /* ignore */ }
+
+    // Guard 3: Entire left sidebar is collapsed
+    let sidebarCollapsed = false;
+    try {
+      const closeBtnSel = 'button[aria-label*="关闭边栏"], button[aria-label*="收起边栏"], button[aria-label*="Close sidebar" i], button[aria-label*="Collapse menu" i], button[aria-label*="Collapse sidebar" i]';
+      const hasCloseBtn = safeQueryAll(document, closeBtnSel).some(isCssVisible);
+      if (!hasCloseBtn) {
+        const openBtnSel = '[data-test-id="side-nav-menu-button"], button[aria-label*="主菜单"], button[aria-label*="打开边栏"], button[aria-label*="展开边栏"], button[aria-label*="展开菜单"], button[aria-label*="Main menu" i], button[aria-label*="Open sidebar" i], button[aria-label*="Expand menu" i]';
+        const openBtns = safeQueryAll(document, openBtnSel).filter(isCssVisible);
+        if (openBtns.length > 0) {
+          const explicitClosed = openBtns.some(function (b) {
+            return b.getAttribute && b.getAttribute('aria-expanded') === 'false';
+          });
+          if (explicitClosed) {
+            sidebarCollapsed = true;
+          } else if (domCount === 0) {
+            const firstRect = safeGetRect(openBtns[0]);
+            if (firstRect && firstRect.width > 0) {
+              const navProbeSel = 'nav, aside, bard-sidenav, side-navigation-content, [role="navigation"], a[aria-label*="发起新对话"], a[aria-label*="New chat" i], button[aria-label*="全部"], button[aria-label*="All" i]';
+              const hasWideNav = safeQueryAll(document, navProbeSel).some(function (el) {
+                if (!isCssVisible(el)) return false;
+                const r = safeGetRect(el);
+                return r && r.width >= 120;
+              });
+              if (!hasWideNav) sidebarCollapsed = true;
+            }
+          }
+        }
+      }
+    } catch (_e) { /* ignore */ }
+
+    return {
+      domCount: domCount,
+      visibleCount: visibleCount,
+      loading: loading,
+      collapsed: allSectionCollapsed || sidebarCollapsed,
+      allSectionCollapsed: allSectionCollapsed,
+      sidebarCollapsed: sidebarCollapsed
+    };
+  }
+
   function detectPageHealthIssues(editorFound) {
     try {
       const host = (location && location.hostname ? String(location.hostname) : '').toLowerCase();
       if (host && host !== 'gemini.google.com') {
-        return { healthy: false, reason: 'auth_redirect', detail: location.href || host };
+        return { healthy: false, reason: 'auth_redirect', detail: location.href || host, sidebar: null };
       }
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return { healthy: false, reason: 'browser_offline', detail: 'navigator.onLine is false' };
+        return { healthy: false, reason: 'browser_offline', detail: 'navigator.onLine is false', sidebar: null };
       }
       const authLinks = document.querySelectorAll(
         'a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/v3/signin"]'
@@ -596,7 +846,7 @@
         if (a.closest('model-response, user-query, message-content, .cdk-overlay-container, [role="dialog"]')) continue;
         const r = a.getBoundingClientRect();
         if (r.width < 40 || r.height < 16) continue;
-        return { healthy: false, reason: 'signed_out', detail: normText(a.innerText || a.textContent).slice(0, 80) || 'ServiceLogin link visible' };
+        return { healthy: false, reason: 'signed_out', detail: normText(a.innerText || a.textContent).slice(0, 80) || 'ServiceLogin link visible', sidebar: null };
       }
       const signedOutRe = /^(?:sign in to save your activity|登录即可保存活动记录)$/i;
       const navRoots = document.querySelectorAll('nav, aside, bard-sidenav, [role="navigation"]');
@@ -609,7 +859,7 @@
           if (!txt || txt.length > 48 || !signedOutRe.test(txt)) continue;
           if (el.closest('model-response, user-query, message-content, .response-container, .cdk-overlay-container, [role="dialog"]')) continue;
           if (isReallyVisible(el)) {
-            return { healthy: false, reason: 'signed_out', detail: txt };
+            return { healthy: false, reason: 'signed_out', detail: txt, sidebar: null };
           }
         }
       }
@@ -621,7 +871,7 @@
           if (el.closest(excludedErrAncestor)) continue;
           const txt = normText(el.innerText || el.textContent).slice(0, 200);
           if (txt && errRe.test(txt)) {
-            return { healthy: false, reason: 'page_error', detail: txt.slice(0, 120) };
+            return { healthy: false, reason: 'page_error', detail: txt.slice(0, 120), sidebar: null };
           }
         }
         return null;
@@ -630,10 +880,49 @@
       if (explicitHit) return explicitHit;
       const alertHit = scanPageLevelErrors('[role="alert"], [role="alertdialog"], .mat-mdc-snack-bar-label, .mat-mdc-snack-bar-container, snack-bar-container');
       if (alertHit) return alertHit;
+
+      // Silent disconnect check: when logged out silently in background, Gemini SPA still renders
+      // composer + cached account badge with no ServiceLogin button, leaving sidebar empty.
+      if (editorFound) {
+        const sb = inspectSidebarHealth();
+        const busy = !!activeTurn || (typeof isStopButtonVisible === 'function' && isStopButtonVisible());
+        if (sb.visibleCount === 0 && !sb.loading && !sb.collapsed && !busy) {
+          return {
+            healthy: false,
+            reason: 'signed_out',
+            detail: 'No conversation items in sidebar (session likely signed out)',
+            sidebar: sb
+          };
+        }
+        return { healthy: true, reason: '', detail: '', sidebar: sb };
+      }
     } catch (_e) {
-      return { healthy: true, reason: '', detail: '' };
+      return { healthy: true, reason: '', detail: '', sidebar: null };
     }
-    return { healthy: true, reason: '', detail: '' };
+    return { healthy: true, reason: '', detail: '', sidebar: null };
+  }
+
+  function emitHealthIfChanged() {
+    try {
+      const edReady = !!findEditor();
+      const health = detectPageHealthIssues(edReady);
+      const href = (typeof location !== 'undefined' && location.href) ? String(location.href) : '';
+      const pathOnly = (typeof location !== 'undefined' && location.pathname) ? String(location.pathname) : href.split('?')[0];
+      const key = [edReady, health.healthy, health.reason, pathOnly].join('|');
+      if (key !== lastEmittedHealthKey) {
+        lastEmittedHealthKey = key;
+        sendBridgeEvent({
+          type: 'HEALTH_CHANGED',
+          url: href,
+          editorReady: edReady,
+          pageHealthy: health.healthy,
+          pageIssue: health.reason,
+          pageIssueDetail: health.detail,
+          sidebarTaskCount: health.sidebar ? health.sidebar.visibleCount : null,
+          sidebarCollapsed: health.sidebar ? !!health.sidebar.collapsed : false
+        });
+      }
+    } catch (_e) { /* ignore */ }
   }
 
   async function inspectDom(action) {
@@ -647,6 +936,8 @@
       pageHealthy: health.healthy,
       pageIssue: health.reason,
       pageIssueDetail: health.detail,
+      sidebarTaskCount: health.sidebar ? health.sidebar.visibleCount : null,
+      sidebarCollapsed: health.sidebar ? !!health.sidebar.collapsed : false,
       editorTag: ed ? (ed.tagName + '.' + ed.className) : null,
       modelPickerText: getActiveModelLabel(),
       modelPickerTag: picker ? (picker.tagName + '.' + picker.className) : null,
@@ -672,6 +963,21 @@
         : [];
     }
     if (action === 'mode_probe') {
+      const describeEl = function (el) {
+        if (!el) return null;
+        const r = safeGetRect(el);
+        return {
+          tag: String(el.tagName || '').toLowerCase(),
+          className: String(el.className || '').slice(0, 120),
+          txt: normText(el.innerText || el.textContent).slice(0, 80),
+          aria: normText((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('mattooltip'))) || '').slice(0, 80),
+          href: String((el.getAttribute && el.getAttribute('href')) || '').slice(0, 120),
+          rect: r ? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null,
+          htmlHead: String(el.outerHTML || '').slice(0, 180)
+        };
+      };
+      info.chatBtnInfo = describeEl(modeBtns.chat);
+      info.taskBtnInfo = describeEl(modeBtns.task);
       const seen = [];
       const els = document.querySelectorAll('button, a, mat-button-toggle, [role="tab"], [role="radio"], [role="button"], [tabindex="0"]');
       for (const el of els) {
@@ -898,11 +1204,47 @@
     editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
   }
 
-  function insertTextAtCursor(editor, text) {
+  function appendParagraphsBatched(editor, lines, chunkSize) {
+    if (editor.classList && typeof editor.classList.remove === 'function') {
+      editor.classList.remove('ql-blank');
+    }
+    const existingEmpty = editor.children && editor.children.length === 1
+      && editor.children[0].tagName === 'P'
+      && !String(editor.children[0].textContent || '').trim();
+    if (existingEmpty) editor.innerHTML = '';
+
+    const chunks = [];
+    if (chunkSize > 1 && lines.length > chunkSize) {
+      for (let i = 0; i < lines.length; i += chunkSize) {
+        chunks.push(lines.slice(i, i + chunkSize).join('\n'));
+      }
+    } else {
+      for (let i = 0; i < lines.length; i++) chunks.push(lines[i]);
+    }
+
+    const useFrag = typeof document !== 'undefined' && typeof document.createDocumentFragment === 'function';
+    const target = useFrag ? document.createDocumentFragment() : null;
+    for (let i = 0; i < chunks.length; i++) {
+      const p = document.createElement('p');
+      if (chunks[i]) p.textContent = chunks[i];
+      else p.innerHTML = '<br>';
+      if (target) target.appendChild(p);
+      else if (editor.appendChild) editor.appendChild(p);
+    }
+    if (target && editor.appendChild) {
+      editor.appendChild(target);
+    }
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  async function insertTextAtCursor(editor, text) {
     const str = String(text || '');
     if (!str) return;
     editor.focus();
-    const beforeLen = (editor.innerText || '').trim().length;
+    const beforeSnap = String(editor.innerText || editor.textContent || '');
+    const hasChanged = function () {
+      return String(editor.innerText || editor.textContent || '') !== beforeSnap;
+    };
 
     // Place caret at end
     const sel = window.getSelection();
@@ -913,6 +1255,38 @@
     sel.addRange(range);
 
     const lines = str.split('\n');
+    const preferPaste = lines.length > 3 || str.length > 300;
+
+    if (preferPaste) {
+      // Long or multi-line prompts: NEVER run per-line execCommand loops (causes O(N^2) Quill reflow freezes).
+      if (typeof DataTransfer === 'function' && typeof ClipboardEvent === 'function') {
+        try {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', str);
+          editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        } catch (e) { /* fall through */ }
+      }
+      if (!hasChanged()) {
+        // Give Quill/Angular a short window to apply async paste before falling back.
+        await sleep(45);
+      }
+      if (!hasChanged()) {
+        // Single-shot whole-string insertText (no per-line loop).
+        try {
+          document.execCommand('insertText', false, str);
+        } catch (e) { /* fall through */ }
+      }
+      if (!hasChanged()) {
+        // Batched DocumentFragment fallback with 40-line grouped <p> nodes (single DOM append).
+        appendParagraphsBatched(editor, lines, 40);
+      }
+      if (!hasChanged()) {
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: str }));
+      }
+      return;
+    }
+
+    // Short single-line text (e.g., "@Local" chip trigger): keep synchronous path with zero extra await sleep.
     for (let i = 0; i < lines.length; i++) {
       if (lines[i]) {
         document.execCommand('insertText', false, lines[i]);
@@ -926,8 +1300,7 @@
     }
 
     // Unfocused/background-tab fallback: Angular/Quill reliably handles ClipboardEvent('paste') with text/plain
-    const afterLen = (editor.innerText || '').trim().length;
-    if (afterLen <= beforeLen) {
+    if (!hasChanged() && typeof DataTransfer === 'function' && typeof ClipboardEvent === 'function') {
       try {
         const dt = new DataTransfer();
         dt.setData('text/plain', str);
@@ -935,23 +1308,12 @@
       } catch (e) { /* ignore */ }
     }
 
-    // Last-resort DOM fallback if paste was also ignored
-    const afterPasteLen = (editor.innerText || '').trim().length;
-    if (afterPasteLen <= beforeLen) {
-      editor.classList.remove('ql-blank');
-      const existingEmpty = editor.children.length === 1 && editor.children[0].tagName === 'P' && !editor.children[0].textContent.trim();
-      if (existingEmpty) editor.innerHTML = '';
-      for (let i = 0; i < lines.length; i++) {
-        const p = document.createElement('p');
-        if (lines[i]) p.textContent = lines[i];
-        else p.innerHTML = '<br>';
-        editor.appendChild(p);
-      }
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    // Last-resort batched DOM fallback if paste was also ignored
+    if (!hasChanged()) {
+      appendParagraphsBatched(editor, lines, 1);
     }
 
-    const finalLen = (editor.innerText || '').trim().length;
-    if (finalLen <= beforeLen) {
+    if (!hasChanged()) {
       editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: str }));
     }
   }
@@ -992,13 +1354,13 @@
     const fallbackPlain = (prefixConfig && prefixConfig.fallback_plain_prefix) || ('@' + appName + ' ');
 
     if (!triggerChip) {
-      insertTextAtCursor(editor, fallbackPlain);
+      await insertTextAtCursor(editor, fallbackPlain);
       return { chipTriggered: false, mode: 'plain' };
     }
 
     // Type "@Local" WITHOUT spaces so Gemini's mention popover stays open
     const queryStr = '@' + chipQuery;
-    insertTextAtCursor(editor, queryStr);
+    await insertTextAtCursor(editor, queryStr);
 
     const deadline = Date.now() + 700;
     let matchedOption = null;
@@ -1014,7 +1376,7 @@
       // Ensure a trailing space after the chip
       const currentTxt = editor.innerText || '';
       if (currentTxt && !/\s$/.test(currentTxt)) {
-        insertTextAtCursor(editor, ' ');
+        await insertTextAtCursor(editor, ' ');
       }
       return { chipTriggered: true, mode: 'chip' };
     }
@@ -1023,13 +1385,13 @@
     // avoid duplicating the prefix; just append a trailing space if needed.
     const existingAfterQuery = normText(editor.innerText || '');
     if (existingAfterQuery.toLowerCase() === queryStr.toLowerCase() && fallbackPlain.trim().toLowerCase() === queryStr.toLowerCase()) {
-      insertTextAtCursor(editor, ' ');
+      await insertTextAtCursor(editor, ' ');
     } else {
       clearEditor(editor);
       if (normText(editor.innerText || '').toLowerCase() !== fallbackPlain.trim().toLowerCase()) {
-        insertTextAtCursor(editor, fallbackPlain);
+        await insertTextAtCursor(editor, fallbackPlain);
       } else {
-        insertTextAtCursor(editor, ' ');
+        await insertTextAtCursor(editor, ' ');
       }
     }
     sendBridgeEvent({
@@ -2334,6 +2696,7 @@
       }
       turnState.editor = editor;
       if (turnState.cancelled) return;
+      sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'turn_start' });
 
       // Guarded MCP preflight: never overwrite an unsent user draft or leak leftover attachments/tool chips
       if (payload.guardedMcp) {
@@ -2374,6 +2737,7 @@
           const modeEl = want === 'task' ? modeBtns.task : modeBtns.chat;
           if (modeEl && !turnState.cancelled) {
             const previousEditor = editor;
+            sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'mode_switch_begin', detail: want });
             dispatchRealClick(modeEl);
             await sleep(220);
             // Switching Chat <-> Task can re-render or temporarily disable the composer;
@@ -2416,6 +2780,7 @@
             }
             editor = freshEditor;
             turnState.editor = editor;
+            sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'mode_switch_done', detail: want });
           }
         }
       }
@@ -2436,6 +2801,7 @@
 
       // 2) Clear editor & inject @chip MCP prefix if active
       if (turnState.cancelled) return;
+      sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'clear_editor' });
       clearEditor(editor);
       if (prefixConfig && prefixConfig.apply) {
         await injectMcpChipPrefix(editor, prefixConfig, turnId);
@@ -2446,7 +2812,7 @@
         if (prefixConfig.extra_prefix) {
           const applyExtra = prefixConfig.extra_prefix_scope === 'always' || existingUserTurns === 0;
           if (applyExtra) {
-            insertTextAtCursor(editor, prefixConfig.extra_prefix + '\n');
+            await insertTextAtCursor(editor, prefixConfig.extra_prefix + '\n');
           }
         }
       }
@@ -2457,7 +2823,9 @@
         return;
       }
       if (text) {
-        insertTextAtCursor(editor, text);
+        sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'insert_text_begin', detail: String(text.length) });
+        await insertTextAtCursor(editor, text);
+        sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'insert_text_done', detail: String((editor.innerText || '').trim().length) });
       }
       if (turnState.cancelled) {
         try { clearEditor(editor); } catch (e) {}
@@ -2480,6 +2848,7 @@
       const turnHasVideo = images.some(function (im) {
         return String((im && im.mimeType) || '').toLowerCase().startsWith('video/');
       });
+      const beforeSendUrl = (typeof location !== 'undefined' && location.href) ? String(location.href) : '';
       let sent = false;
       const sendDeadline = Date.now() + (turnHasVideo ? 35000 : 5000);
       while (Date.now() < sendDeadline) {
@@ -2526,23 +2895,51 @@
         }
       } else {
         // A visible button click does not always mean Angular accepted the submit;
-        // wait briefly for the page to acknowledge the new turn before streaming.
-        const ackDeadline = Date.now() + 6000;
-        while (
-          Date.now() < ackDeadline &&
-          !turnState.cancelled &&
-          !isStopButtonVisible() &&
-          getResponseContainers().length <= beforeRespCount &&
-          countExistingUserTurns() <= existingUserTurns
-        ) {
+        // wait for the page to acknowledge the new turn before streaming.
+        // Task mode can take longer than Chat mode to mount Stop/response nodes, so also accept
+        // a URL transition into /app/<id> or a sustained composer clear with no error banner.
+        const ackWaitMs = Number(payload.submitAckTimeoutMs) > 0 ? Number(payload.submitAckTimeoutMs) : 12000;
+        const ackStartedAt = Date.now();
+        const ackDeadline = ackStartedAt + ackWaitMs;
+        let clearedSince = 0;
+        let acked = false;
+        while (Date.now() < ackDeadline && !turnState.cancelled) {
+          if (
+            isStopButtonVisible() ||
+            getResponseContainers().length > beforeRespCount ||
+            countExistingUserTurns() > existingUserTurns
+          ) {
+            acked = true;
+            break;
+          }
+          const ackErr = detectComposerOrPageError(null);
+          if (ackErr) {
+            turnState.emitError(ackErr.code, ackErr.error);
+            return;
+          }
+          const curHref = (typeof location !== 'undefined' && location.href) ? String(location.href) : '';
+          if (beforeSendUrl && curHref && curHref !== beforeSendUrl) {
+            acked = true;
+            break;
+          }
+          if (text) {
+            const curComposerText = String((editor && (editor.innerText || editor.textContent)) || '').trim();
+            if (!curComposerText) {
+              if (!clearedSince) clearedSince = Date.now();
+              const clearHoldMs = Math.min(600, Math.floor(ackWaitMs * 0.4));
+              const minTotalMs = Math.min(1500, Math.floor(ackWaitMs * 0.5));
+              if ((Date.now() - clearedSince) >= clearHoldMs && (Date.now() - ackStartedAt) >= minTotalMs) {
+                acked = true;
+                break;
+              }
+            } else {
+              clearedSince = 0;
+            }
+          }
           await sleep(250);
         }
         if (turnState.cancelled) return;
-        if (
-          !isStopButtonVisible() &&
-          getResponseContainers().length <= beforeRespCount &&
-          countExistingUserTurns() <= existingUserTurns
-        ) {
+        if (!acked) {
           turnState.emitError('send_failed', 'Gemini did not accept the submitted prompt. Check the page and try again.');
           return;
         }
@@ -2915,6 +3312,8 @@
         pageHealthy: health.healthy,
         pageIssue: health.reason,
         pageIssueDetail: health.detail,
+        sidebarTaskCount: health.sidebar ? health.sidebar.visibleCount : null,
+        sidebarCollapsed: health.sidebar ? !!health.sidebar.collapsed : false,
         activeModel: getActiveModelLabel(),
         thinkingLevel: getActiveThinkingLevel(),
         chatMode: getActiveChatMode(),
@@ -3063,15 +3462,24 @@
     }
   });
 
-  // Notify Service Worker once page DOM is ready
-  setTimeout(function () {
-    sendBridgeEvent({
-      type: 'TAB_READY',
-      url: location.href,
-      activeModel: getActiveModelLabel(),
-      editorReady: !!findEditor()
-    });
-  }, 1500);
+  // Notify Service Worker once page DOM is ready, and push health transitions in background
+  if (!root.__GEMINI_BRIDGE_DISABLE_POLL__) {
+    const readyTimer = setTimeout(function () {
+      sendBridgeEvent({
+        type: 'TAB_READY',
+        url: location.href,
+        activeModel: getActiveModelLabel(),
+        editorReady: !!findEditor()
+      });
+    }, 1500);
+    if (readyTimer && typeof readyTimer.unref === 'function') readyTimer.unref();
+    const healthTimer = setTimeout(emitHealthIfChanged, 8500);
+    if (healthTimer && typeof healthTimer.unref === 'function') healthTimer.unref();
+    if (typeof setInterval === 'function') {
+      const pollTimer = setInterval(emitHealthIfChanged, 10000);
+      if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
+    }
+  }
 
   root.GeminiBridgeDOM = {
     findEditor: findEditor,
@@ -3081,6 +3489,10 @@
     extractResponseMarkdown: extractResponseMarkdown,
     extractConversationIdFromUrl: extractConversationIdFromUrl,
     renameConversation: renameConversation,
-    deleteConversation: deleteConversation
+    deleteConversation: deleteConversation,
+    inspectSidebarHealth: inspectSidebarHealth,
+    detectPageHealthIssues: detectPageHealthIssues,
+    insertTextAtCursor: insertTextAtCursor,
+    findChatModeButtons: findChatModeButtons
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

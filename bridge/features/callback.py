@@ -89,6 +89,38 @@ def _parse_bool(val: Any, default: bool = False) -> bool:
     return default
 
 
+async def recheck_extension_page_health(state: Any, ext: Any, timeout_s: float = 3.5) -> bool:
+    """Return True if ext page is healthy; when marked unhealthy, do one live INSPECT_DOM re-check."""
+    if ext is None:
+        return False
+    if getattr(ext, "page_healthy", True):
+        return True
+    send_req = getattr(state, "send_ext_request", None)
+    if callable(send_req):
+        try:
+            probe = await send_req(ext, {"type": "INSPECT_DOM", "action": "summary"}, timeout_s=timeout_s)
+            data = probe.get("data") if isinstance(probe, dict) else None
+            if isinstance(data, dict) and "pageHealthy" in data:
+                healthy = bool(data.get("pageHealthy"))
+                ext.page_healthy = healthy
+                ext.page_issue = "" if healthy else str(data.get("pageIssue") or "")
+                ext.page_issue_detail = "" if healthy else str(data.get("pageIssueDetail") or "")
+                if "editorFound" in data:
+                    ext.editor_ready = bool(data.get("editorFound"))
+                if data.get("url"):
+                    ext.url = str(data.get("url"))
+                if healthy:
+                    bcast = getattr(state, "broadcast_companion", None)
+                    snap = getattr(state, "snapshot", None)
+                    if callable(bcast) and callable(snap):
+                        await bcast({"type": "STATE", "state": snap()})
+                return healthy
+        except Exception as exc:
+            import logging
+            logging.getLogger("gemini_bridge").warning("Live page health re-check failed: %s", exc)
+    return False
+
+
 async def run_directed_callback(
     state: Any,
     execute_web_turn_fn: Callable[..., Any],
@@ -138,7 +170,7 @@ async def run_directed_callback(
         ext = state.get_active_extension()
         if ext is None:
             return JSONResponse({"ok": False, "error": "offline"}, status_code=503)
-        if not getattr(ext, "page_healthy", True):
+        if not await recheck_extension_page_health(state, ext, timeout_s=3.5):
             issue = str(getattr(ext, "page_issue", "") or "unhealthy")
             detail = str(getattr(ext, "page_issue_detail", "") or "")
             return JSONResponse({"ok": False, "error": f"page_unhealthy:{issue}", "page_issue": issue, "page_issue_detail": detail}, status_code=503)

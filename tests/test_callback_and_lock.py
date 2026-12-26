@@ -222,3 +222,138 @@ def test_callback_rejects_unhealthy_signed_out_page():
     }))
     assert resp.status_code == 503
     assert not called
+
+
+def test_api_health_exposes_page_health_fields(monkeypatch):
+    from types import SimpleNamespace
+    import bridge.server as srv
+
+    fake_ext = SimpleNamespace(
+        editor_ready=True,
+        page_healthy=False,
+        page_issue="signed_out",
+        page_issue_detail="No conversation items in sidebar",
+    )
+    monkeypatch.setattr(srv.state, "get_active_extension", lambda: fake_ext)
+
+    with TestClient(srv.app) as client:
+        r = client.get("/api/health")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["extension_connected"] is True
+        assert body["editor_ready"] is True
+        assert body["page_healthy"] is False
+        assert body["page_issue"] == "signed_out"
+        assert "No conversation items" in body["page_issue_detail"]
+
+
+def test_stream_turn_chunks_preflight_blocks_and_rechecks_unhealthy_page(monkeypatch):
+    from types import SimpleNamespace
+    import asyncio
+    import bridge.server as srv
+
+    called_turn = False
+
+    async def fake_execute_web_turn(*args, **kwargs):
+        nonlocal called_turn
+        called_turn = True
+        yield {"kind": "done", "final_text": "ok", "in_tokens": 1, "out_tokens": 1}
+
+    async def fake_broadcast(*args, **kwargs):
+        return None
+
+    # Case 1: unhealthy & live re-check still unhealthy -> fast reject with relogin_required
+    ext_bad = SimpleNamespace(
+        url="https://gemini.google.com/app",
+        editor_ready=True,
+        page_healthy=False,
+        page_issue="signed_out",
+        page_issue_detail="No conversation items in sidebar",
+        profile_id="default",
+        capabilities={"guarded_mcp_turn": True},
+    )
+
+    async def fake_probe_bad(ext, payload, timeout_s=3.5):
+        return {"type": "DOM_INSPECT_RESULT", "data": {"pageHealthy": False, "pageIssue": "signed_out", "pageIssueDetail": "still empty", "editorFound": True}}
+
+    monkeypatch.setattr(srv, "execute_web_turn", fake_execute_web_turn)
+    monkeypatch.setattr(srv.state, "get_active_extension", lambda: ext_bad)
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_probe_bad)
+    monkeypatch.setattr(srv.state, "broadcast_companion", fake_broadcast)
+    monkeypatch.setattr(srv.state, "snapshot", lambda: {})
+
+    async def collect():
+        out = []
+        async for ch in srv.stream_turn_chunks({"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}, "gemini-web"):
+            out.append(ch)
+        return out
+
+    chunks = asyncio.run(collect())
+    assert not called_turn
+    text = "".join(
+        p.get("text", "")
+        for c in chunks
+        for cand in (c.get("candidates") or [])
+        for p in ((cand.get("content") or {}).get("parts") or [])
+    )
+    assert "relogin_required" in text
+
+    # Case 2: unhealthy cache, but live re-check recovers pageHealthy=True -> allowed to proceed
+    ext_recover = SimpleNamespace(
+        url="https://gemini.google.com/app",
+        editor_ready=True,
+        page_healthy=False,
+        page_issue="signed_out",
+        page_issue_detail="stale",
+        profile_id="default",
+        capabilities={"guarded_mcp_turn": True},
+    )
+
+    async def fake_probe_ok(ext, payload, timeout_s=3.5):
+        return {"type": "DOM_INSPECT_RESULT", "data": {"pageHealthy": True, "pageIssue": "", "pageIssueDetail": "", "editorFound": True}}
+
+    monkeypatch.setattr(srv.state, "get_active_extension", lambda: ext_recover)
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_probe_ok)
+
+    chunks2 = asyncio.run(collect())
+    assert called_turn
+    assert ext_recover.page_healthy is True
+
+
+def test_cli_json_reports_error_for_bridge_error_markdown(capsys):
+    import json
+    from bridge import cli
+
+    class FakeResp:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_lines(self):
+            frame = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "**Gemini Web Error (`relogin_required`):** disconnected"}
+                            ]
+                        }
+                    }
+                ]
+            }
+            yield "data: " + json.dumps(frame)
+
+    class FakeClient:
+        def stream(self, *args, **kwargs):
+            return FakeResp()
+
+    rc = cli.stream_plain(FakeClient(), "http://127.0.0.1:18765", "tok", "hi", json_output=True)
+    out = json.loads(capsys.readouterr().out.strip())
+    assert rc == 1
+    assert out["ok"] is False
+    assert "relogin_required" in out["error"]

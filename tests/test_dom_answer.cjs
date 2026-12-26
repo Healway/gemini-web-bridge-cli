@@ -653,11 +653,454 @@ async function testModeSwitchAndRollbackFailFast() {
   assert.equal(doneEv.finalText, 'slow answer ok');
 }
 
+function testSidebarSilentDisconnectHealth() {
+  function makeHealthEl(tag, opts = {}) {
+    const el = makeElement(tag);
+    el.attrs = Object.assign({}, opts.attrs || {});
+    el.className = opts.className || '';
+    el.textContent = opts.text || '';
+    el.innerText = opts.text || '';
+    el.children = opts.children || [];
+    el.parentElement = opts.parentElement || null;
+    if (opts.style) el.style = Object.assign({}, el.style, opts.style);
+    if (opts.rect) el.getBoundingClientRect = () => opts.rect;
+    el.matches = (sel) => {
+      if (sel.includes('a[href*="/app/"]')) return el.tagName === 'A' && (el.getAttribute('href') || '').includes('/app/');
+      return false;
+    };
+    el.closest = (sel) => {
+      if (opts.closestMap && opts.closestMap[sel]) return opts.closestMap[sel];
+      if (sel.includes('[role="listitem"]') && opts.rowContainer) return opts.rowContainer;
+      if (sel.includes('button, [role="button"]') && (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button')) return el;
+      return null;
+    };
+    el.querySelector = (sel) => {
+      if (opts.queryMap && opts.queryMap[sel]) return opts.queryMap[sel];
+      return null;
+    };
+    el.querySelectorAll = (sel) => {
+      if (opts.queryAllMap && opts.queryAllMap[sel]) return opts.queryAllMap[sel];
+      return [];
+    };
+    el.cloneNode = () => ({
+      textContent: el.textContent,
+      innerText: el.innerText,
+      querySelectorAll: () => [],
+    });
+    return el;
+  }
+
+  function runHealthCase({
+    bootOffsetMs = 15000,
+    readyState = 'complete',
+    links = [],
+    rows = [],
+    actionBtns = [],
+    authLinks = [],
+    navRoots = [],
+    secBtns = [],
+    closeBtns = [],
+    openBtns = [],
+    navProbes = [],
+    editorFound = true,
+  }) {
+    const context = {
+      chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: () => Promise.resolve() } },
+      window: { getComputedStyle: (el) => el.style },
+      location: { hostname: 'gemini.google.com', href: 'https://gemini.google.com/app' },
+      navigator: { onLine: true },
+      document: {
+        readyState,
+        documentElement: {},
+        querySelectorAll(sel) {
+          if (sel === 'a[href*="/app/"]') return links;
+          if (sel.includes('accounts.google.com/ServiceLogin')) return authLinks;
+          if (sel === 'nav, aside, bard-sidenav, [role="navigation"]') return navRoots;
+          if (sel.includes('conversations-list [role="listitem"]')) return rows;
+          if (sel.includes('button[aria-label*="的更多选项"]')) return actionBtns;
+          if (sel.includes('side-navigation-content, conversations-list')) return navRoots;
+          if (sel === 'button, [role="button"]') return secBtns;
+          if (sel.includes('关闭边栏')) return closeBtns;
+          if (sel.includes('side-nav-menu-button')) return openBtns;
+          if (sel.includes('a[aria-label*="发起新对话"]')) return navProbes;
+          return [];
+        },
+        querySelector() { return null; },
+      },
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+      setTimeout() {},
+      __GEMINI_BRIDGE_DISABLE_POLL__: true,
+      __GEMINI_BRIDGE_BOOT_AT__: Date.now() - bootOffsetMs,
+    };
+    vm.runInNewContext(source, context);
+    return context.GeminiBridgeDOM.detectPageHealthIssues(editorFound);
+  }
+
+  // 1) Normal signed-in state: composer + real conversation link
+  const realConv = makeHealthEl('a', { attrs: { href: '/app/1a2b3c4d5e6f7890' }, text: 'My Chat' });
+  const hNormal = runHealthCase({ links: [realConv] });
+  assert.equal(hNormal.healthy, true, 'signed-in page with real conversation must be healthy');
+  assert.equal(hNormal.sidebar.visibleCount, 1);
+
+  // 2) Silent disconnect: composer + cached account + static nav links + notebook link, zero chats
+  const staticApp = makeHealthEl('a', { attrs: { href: '/app' }, text: '发起新对话' });
+  const staticLib = makeHealthEl('a', { attrs: { href: '/app/library' }, text: '库' });
+  const staticSched = makeHealthEl('a', { attrs: { href: '/app/scheduled' }, text: '已安排' });
+  const staticStud = makeHealthEl('a', { attrs: { href: '/app/students' }, text: '学生' });
+  const nbMenuBtn = makeHealthEl('button', { attrs: { 'aria-label': '打开笔记本操作菜单' } });
+  const nbRow = makeHealthEl('div', {
+    queryMap: { 'button[aria-label*="笔记本"], button[aria-label*="notebook" i]': nbMenuBtn },
+  });
+  const nbLink = makeHealthEl('a', {
+    attrs: { href: '/app/nb1234567890abcd' },
+    text: '体系构建方案',
+    rowContainer: nbRow,
+  });
+  const accountBadge = makeHealthEl('a', { attrs: { href: 'https://accounts.google.com/SignOutOptions' }, text: 'Google 账号：Test' });
+  const hSilent = runHealthCase({ links: [staticApp, staticLib, staticSched, staticStud, nbLink, accountBadge] });
+  assert.equal(hSilent.healthy, false, 'silent disconnect (no conversation items) must be unhealthy');
+  assert.equal(hSilent.reason, 'signed_out');
+  assert.equal(hSilent.sidebar.visibleCount, 0);
+
+  // 3a) Initial load grace period (< 8s) with empty sidebar must NOT false-positive
+  const hGrace = runHealthCase({ bootOffsetMs: 1500, links: [staticApp] });
+  assert.equal(hGrace.healthy, true, 'initial load grace period must not false-positive');
+
+  // 3b) Visible spinner inside sidebar must NOT false-positive
+  const spinner = makeHealthEl('mat-progress-spinner');
+  const navWithSpinner = makeHealthEl('bard-sidenav', {
+    queryAllMap: {
+      'mat-progress-spinner, mat-spinner, [role="progressbar"], .loading-spinner, [data-test-id*="loading"]': [spinner],
+    },
+  });
+  const hLoading = runHealthCase({ navRoots: [navWithSpinner], links: [staticApp] });
+  assert.equal(hLoading.healthy, true, 'visible sidebar spinner must not false-positive');
+
+  // 3c) Explicit ServiceLogin button during grace period must STILL fail immediately
+  const loginLink = makeHealthEl('a', {
+    attrs: { href: 'https://accounts.google.com/ServiceLogin?continue=https://gemini.google.com' },
+    text: 'Sign in',
+    rect: { left: 1000, top: 10, width: 80, height: 32 },
+  });
+  const hExplicit = runHealthCase({ bootOffsetMs: 500, authLinks: [loginLink] });
+  assert.equal(hExplicit.healthy, false, 'explicit ServiceLogin link must fail even during grace period');
+  assert.equal(hExplicit.reason, 'signed_out');
+
+  // 4a) Collapsed "全部" section must NOT false-positive
+  const allBtnCollapsed = makeHealthEl('button', {
+    text: '全部',
+    attrs: { 'aria-label': '展开/收起“全部”', 'aria-expanded': 'false' },
+  });
+  const hAllCollapsed = runHealthCase({ secBtns: [allBtnCollapsed], links: [staticApp] });
+  assert.equal(hAllCollapsed.healthy, true, 'collapsed All section must not false-positive');
+
+  // 4b) Collapsed entire sidebar must NOT false-positive
+  const menuBtnClosed = makeHealthEl('button', {
+    attrs: { 'data-test-id': 'side-nav-menu-button', 'aria-expanded': 'false' },
+  });
+  const hSidebarCollapsed = runHealthCase({ openBtns: [menuBtnClosed], closeBtns: [], links: [staticApp] });
+  assert.equal(hSidebarCollapsed.healthy, true, 'collapsed sidebar must not false-positive');
+
+  // 5) Offscreen/hidden 0x0 geometry window: CSS-visible chat => healthy; no chat => signed_out
+  const zeroRectConv = makeHealthEl('a', {
+    attrs: { href: '/app/abcdef1234567890' },
+    text: 'Hidden Window Chat',
+    rect: { left: 0, top: 0, width: 0, height: 0 },
+  });
+  const hZeroOk = runHealthCase({ links: [zeroRectConv] });
+  assert.equal(hZeroOk.healthy, true, '0x0 occluded window with CSS-visible chat must be healthy');
+  assert.equal(hZeroOk.sidebar.visibleCount, 1);
+
+  const zeroRectStatic = makeHealthEl('a', {
+    attrs: { href: '/app/library' },
+    text: '库',
+    rect: { left: 0, top: 0, width: 0, height: 0 },
+  });
+  const hZeroOut = runHealthCase({ links: [zeroRectStatic] });
+  assert.equal(hZeroOut.healthy, false, '0x0 occluded window with zero chats must report signed_out');
+  assert.equal(hZeroOut.reason, 'signed_out');
+}
+
+async function testInsertTextAtCursorPastePreference() {
+  let execCalls = 0;
+  let pasteCalls = 0;
+  let appendCalls = 0;
+  let pastedText = '';
+  let ignorePaste = false;
+  let ignoreExec = false;
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor ql-blank';
+  editor.innerText = '';
+  editor.textContent = '';
+  editor.children = [];
+  editor.classList = { remove() {} };
+  editor.appendChild = (node) => {
+    appendCalls += 1;
+    const added = node && node.items ? node.items : [node];
+    for (const p of added) {
+      editor.children.push(p);
+      editor.innerText += (p.textContent || '');
+      editor.textContent += (p.textContent || '');
+    }
+  };
+  editor.dispatchEvent = (evt) => {
+    if (evt && evt.type === 'paste') {
+      pasteCalls += 1;
+      if (!ignorePaste) {
+        pastedText = evt.clipboardData && evt.clipboardData.getData ? evt.clipboardData.getData('text/plain') : '';
+        editor.innerText = pastedText;
+        editor.textContent = pastedText;
+      }
+    }
+    return true;
+  };
+
+  class FakeDataTransfer {
+    constructor() { this.map = {}; }
+    setData(k, v) { this.map[k] = String(v); }
+    getData(k) { return this.map[k] || ''; }
+  }
+  class FakeClipboardEvent {
+    constructor(type, init) {
+      this.type = type;
+      this.clipboardData = init && init.clipboardData;
+    }
+  }
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: () => Promise.resolve() } },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      createDocumentFragment: () => ({
+        items: [],
+        appendChild(child) { this.items.push(child); },
+      }),
+      execCommand(cmd, _ui, val) {
+        execCalls += 1;
+        if (!ignoreExec && cmd === 'insertText' && val) {
+          editor.innerText += val;
+          editor.textContent += val;
+        }
+        return !ignoreExec;
+      },
+      createElement: (tag) => makeElement(tag),
+    },
+    DataTransfer: FakeDataTransfer,
+    ClipboardEvent: FakeClipboardEvent,
+    KeyboardEvent: class { constructor(t, i) { this.type = t; this.init = i; } },
+    InputEvent: class { constructor(t, i) { this.type = t; this.init = i; } },
+    Event: class { constructor(t, i) { this.type = t; this.init = i; } },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout,
+    __GEMINI_BRIDGE_DISABLE_POLL__: true,
+  };
+  vm.runInNewContext(source, context);
+  const insert = context.GeminiBridgeDOM.insertTextAtCursor;
+
+  // Case 1: Long multi-line text with working paste -> 1 atomic paste, 0 execCommand calls
+  const longText = ['line1', 'line2', 'line3', 'line4', 'x'.repeat(320)].join('\n');
+  await insert(editor, longText);
+  assert.equal(pasteCalls, 1, 'long multi-line prompt must trigger 1 atomic paste event');
+  assert.equal(execCalls, 0, 'long multi-line prompt must avoid per-line execCommand loop');
+  assert.equal(pastedText, longText);
+
+  // Case 2: Synthetic paste ignored AND execCommand ignored -> at most 1 whole-string execCommand + 1 batched DOM append
+  editor.innerText = '';
+  editor.textContent = '';
+  editor.children = [];
+  pasteCalls = 0;
+  execCalls = 0;
+  appendCalls = 0;
+  ignorePaste = true;
+  ignoreExec = true;
+  const manyLines = Array.from({ length: 120 }, (_, i) => `row ${i}`).join('\n');
+  await insert(editor, manyLines);
+  assert.equal(pasteCalls, 1, 'ignored paste must not trigger duplicate paste');
+  assert.equal(execCalls, 1, 'fallback must call execCommand once with whole string, never per line');
+  assert.equal(appendCalls, 1, 'batched DocumentFragment fallback must append to editor exactly once');
+  assert.equal(editor.children.length, 3, '120 lines grouped by 40 must produce 3 <p> nodes');
+
+  // Case 3: Short single-line text (e.g., @Local chip trigger) must still prefer synchronous execCommand
+  ignorePaste = false;
+  ignoreExec = false;
+  editor.innerText = '';
+  editor.textContent = '';
+  editor.children = [];
+  pasteCalls = 0;
+  execCalls = 0;
+  appendCalls = 0;
+  await insert(editor, '@Local');
+  assert.equal(execCalls, 1, 'short single-line trigger must still use execCommand');
+  assert.equal(pasteCalls, 0, 'short single-line trigger must not fire paste when execCommand succeeds');
+  assert.equal(appendCalls, 0);
+}
+
+function testChatModeIgnoresSidebarLabels() {
+  const sidebarLink = makeElement('a');
+  sidebarLink.attrs['href'] = '/app/1a2b3c4d5e6f7890';
+  sidebarLink.textContent = '【任务】 示例项目';
+  sidebarLink.getBoundingClientRect = () => ({ left: 8, top: 168, width: 272, height: 32 });
+  sidebarLink.closest = () => null;
+  sidebarLink.cloneNode = () => ({ textContent: sidebarLink.textContent, querySelectorAll: () => [] });
+
+  const innerTaskSpan = makeElement('span');
+  innerTaskSpan.textContent = '任务';
+  innerTaskSpan.getBoundingClientRect = () => ({ left: 20, top: 172, width: 32, height: 20 });
+  innerTaskSpan.closest = (sel) => {
+    if (sel.includes('button, a')) return sidebarLink;
+    if (sel.includes('bard-sidenav')) return {};
+    return null;
+  };
+  innerTaskSpan.cloneNode = () => ({ textContent: innerTaskSpan.textContent, querySelectorAll: () => [] });
+
+  const innerChatSpan = makeElement('span');
+  innerChatSpan.textContent = '对话';
+  innerChatSpan.getBoundingClientRect = () => ({ left: 20, top: 210, width: 32, height: 20 });
+  innerChatSpan.closest = (sel) => {
+    if (sel.includes('button, a')) return sidebarLink;
+    return null;
+  };
+  innerChatSpan.cloneNode = () => ({ textContent: innerChatSpan.textContent, querySelectorAll: () => [] });
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: () => Promise.resolve() } },
+    window: { getComputedStyle: (el) => el.style },
+    document: {
+      querySelectorAll: (sel) => (sel.includes('mat-button-toggle') ? [innerTaskSpan, innerChatSpan] : []),
+    },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout() {},
+    __GEMINI_BRIDGE_DISABLE_POLL__: true,
+  };
+  vm.runInNewContext(source, context);
+  const btns = context.GeminiBridgeDOM.findChatModeButtons();
+  assert.equal(btns.chat, null, 'sidebar conversation link label must not match Chat mode pill');
+  assert.equal(btns.task, null, 'sidebar conversation link label must not match Task mode pill');
+}
+
+async function testTaskSubmitAckAcceptsClearedComposer() {
+  const events = [];
+  let listener = null;
+  const responses = [];
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  editor.innerText = '';
+  editor.textContent = '';
+
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送';
+  sendBtn.click = () => {
+    // Simulate Task mode: composer clears immediately, while response mounts lazily after submitAckTimeoutMs window
+    editor.innerText = '';
+    editor.textContent = '';
+    setTimeout(() => {
+      const resp = makeElement('model-response');
+      const md = makeElement('div');
+      md.className = 'markdown';
+      md.textContent = 'Task callback accepted';
+      md.innerText = 'Task callback accepted';
+      md.childNodes = [{ nodeType: 3, nodeValue: 'Task callback accepted', textContent: 'Task callback accepted' }];
+      resp.children = [md];
+      resp.childNodes = [md];
+      resp.textContent = 'Task callback accepted';
+      resp.innerText = 'Task callback accepted';
+      resp.querySelector = (s) => (s && (s.includes('markdown') || s.includes('message-content')) ? md : null);
+      resp.querySelectorAll = (s) => (s && (s.includes('markdown') || s.includes('message-content')) ? [md] : []);
+      responses.push(resp);
+    }, 900);
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    location: { href: 'https://gemini.google.com/app/task123456', pathname: '/app/task123456', hostname: 'gemini.google.com' },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText' && val) { editor.innerText += val; editor.textContent += val; return true; }
+        return true;
+      },
+      querySelectorAll(sel) {
+        if (!sel) return [];
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('send-button') && !sel.includes('stop-icon')) return [sendBtn];
+        if (sel.includes('model-response')) return responses;
+        return [];
+      },
+      querySelector(sel) {
+        if (sel && sel.includes('ql-editor')) return editor;
+        return null;
+      },
+    },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    KeyboardEvent: class { constructor(t, i) { this.type = t; this.init = i; } },
+    MouseEvent: class { constructor(t, i) { this.type = t; this.init = i; } },
+    PointerEvent: class { constructor(t, i) { this.type = t; this.init = i; } },
+    InputEvent: class { constructor(t, i) { this.type = t; this.init = i; } },
+    Event: class { constructor(t, i) { this.type = t; this.init = i; } },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    __GEMINI_BRIDGE_DISABLE_POLL__: true,
+  };
+  vm.runInNewContext(source, context);
+
+  listener(
+    {
+      type: 'BRIDGE_SEND_PROMPT',
+      payload: {
+        turnId: 'turn_task_ack_1',
+        text: 'callback ping',
+        preferredMode: 'keep',
+        settleMs: 120,
+        turnTimeoutS: 30,
+        submitAckTimeoutMs: 1200,
+      },
+    },
+    {},
+    () => {},
+  );
+  const doneEv = await waitForEvent(events, (e) => e.type === 'TURN_DONE' && e.turnId === 'turn_task_ack_1', 6000);
+  const errEv = events.find((e) => e.type === 'TURN_ERROR' && e.turnId === 'turn_task_ack_1');
+  assert.equal(errEv, undefined, 'cleared composer in Task mode must not trigger premature send_failed');
+  assert.ok(doneEv, 'Task mode turn with delayed response must complete cleanly');
+  assert.equal(doneEv.finalText, 'Task callback accepted');
+}
+
 (async () => {
   await testEarlyCancelBeforeSend();
   await testLateReflowBeforeTurnDone();
   await testConversationLifecycleDom();
   await testModeSwitchAndRollbackFailFast();
+  testSidebarSilentDisconnectHealth();
+  await testInsertTextAtCursorPastePreference();
+  testChatModeIgnoresSidebarLabels();
+  await testTaskSubmitAckAcceptsClearedComposer();
 })().catch((err) => {
   console.error(err);
   process.exit(1);
