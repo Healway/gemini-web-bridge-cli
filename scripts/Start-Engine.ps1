@@ -156,12 +156,40 @@ if (-not (Test-Path $profileDir)) {
 }
 $extDir = Join-Path $Root "extension"
 
+function Hide-BridgeBrowserWindow {
+    param([string]$BaseUrl)
+    try {
+        $req = [System.Net.WebRequest]::Create("${BaseUrl}/api/browser/visibility")
+        $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
+        $req.Method = "POST"
+        $req.ContentType = "application/json"
+        $req.Timeout = 4000
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes('{"action":"hide"}')
+        $req.ContentLength = $bytes.Length
+        $st = $req.GetRequestStream()
+        $st.Write($bytes, 0, $bytes.Length)
+        $st.Close()
+        $resp = $req.GetResponse()
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+        $body = $sr.ReadToEnd()
+        $sr.Close()
+        $resp.Close()
+        $res = $body | ConvertFrom-Json
+        return [bool]($res -and $res.ok -and $res.windows -gt 0)
+    } catch {
+        return $false
+    }
+}
+
 # Avoid opening duplicate Gemini tabs if this profile's browser is already running
 $profileDirRe = [regex]::Escape($profileDir) + '(?=["\s]|$)'
 $alreadyRunning = Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue | Where-Object {
     $_.CommandLine -and ($_.CommandLine -imatch $profileDirRe) -and $_.CommandLine -notlike "*--type=*"
 }
 if ($alreadyRunning) {
+    if ($OffScreen) {
+        [void](Hide-BridgeBrowserWindow -BaseUrl $httpUrl)
+    }
     Write-Info "[Engine] Browser profile '$Profile' is already running (skipping duplicate launch)." "Green"
     exit 0
 }
@@ -202,6 +230,15 @@ if ($OffScreen) {
 $browserArgs += "https://gemini.google.com/app"
 $winStyle = if ($Minimized) { "Minimized" } else { "Normal" }
 Start-Process -FilePath $browserExe -ArgumentList $browserArgs -WindowStyle $winStyle | Out-Null
+
+if ($OffScreen) {
+    for ($i = 0; $i -lt 16; $i++) {
+        Start-Sleep -Milliseconds 500
+        if (Hide-BridgeBrowserWindow -BaseUrl $httpUrl) {
+            break
+        }
+    }
+}
 
 Write-Info "[Engine] Ready. Companion UI: $httpUrl" "Green"
 Write-Info "[Note] If Chrome 137+ ignores --load-extension on first run, open chrome://extensions -> enable Developer Mode -> Load unpacked -> $extDir (persists permanently for this profile)." "DarkYellow"

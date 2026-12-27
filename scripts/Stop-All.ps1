@@ -4,6 +4,15 @@
 $ErrorActionPreference = "SilentlyContinue"
 $Root = Split-Path -Parent $PSScriptRoot
 $ProfilesRoot = Join-Path $Root "profiles"
+$ConfigPath = Join-Path $Root "config.json"
+if (Test-Path $ConfigPath) {
+    try {
+        $cfgTmp = Get-Content -Raw -Encoding UTF8 $ConfigPath | ConvertFrom-Json
+        if ($cfgTmp.profiles -and $cfgTmp.profiles.root_dir) {
+            $ProfilesRoot = [string]$cfgTmp.profiles.root_dir
+        }
+    } catch {}
+}
 
 & (Join-Path $Root "scripts\Stop-Bridge.ps1")
 

@@ -51,7 +51,8 @@ if (-not $health) {
 
 # 2. Ensure dedicated Gemini browser engine is running & connected
 $activeProfile = if ($cfg.profiles -and $cfg.profiles.active) { [string]$cfg.profiles.active } else { "default" }
-$profileDir = Join-Path (Join-Path $Root "profiles") $activeProfile
+$profilesRoot = if ($cfg.profiles -and $cfg.profiles.root_dir) { [string]$cfg.profiles.root_dir } else { Join-Path $Root "profiles" }
+$profileDir = Join-Path $profilesRoot $activeProfile
 $engineRunning = $false
 try {
     $profileDirRe = [regex]::Escape($profileDir) + '(?=["\s]|$)'
