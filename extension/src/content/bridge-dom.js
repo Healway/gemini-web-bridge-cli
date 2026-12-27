@@ -904,6 +904,15 @@
 
   function emitHealthIfChanged() {
     try {
+      if (dismissTakeABreakDialog()) {
+        // Let the dialog fade out before re-evaluating editor/sidebar visibility
+        try {
+          if (typeof setTimeout === 'function') {
+            setTimeout(emitHealthIfChanged, 500);
+          }
+        } catch (_e) { /* ignore */ }
+        return;
+      }
       const edReady = !!findEditor();
       const health = detectPageHealthIssues(edReady);
       const href = (typeof location !== 'undefined' && location.href) ? String(location.href) : '';
@@ -2318,6 +2327,65 @@
     return visibleDialogs;
   }
 
+  var lastTakeBreakDismissAt = 0;
+  var dismissedTakeBreakDialogs = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+  function isTakeABreakDialogText(text) {
+    if (!text) return false;
+    const zhTitle = /(休息一下|稍微休息|休息片刻|休息一会儿|休息一會兒)/;
+    const zhBody = /(AI\s*助理|AI\s*助手|而不是真人|並非真人|并非真人|聊了好一会儿|聊了好一會兒|聊了很久)/i;
+    if (zhTitle.test(text) && zhBody.test(text)) return true;
+    const enTitle = /\b(take|time\s+for)\s+a\s+break\b/i;
+    const enBody = /(not\s+a\s+human|chatting\s+with\s+gemini|been\s+chatting|talking\s+to\s+an?\s+ai\b)/i;
+    return enTitle.test(text) && enBody.test(text);
+  }
+
+  function hasVisibleTakeABreakDialog() {
+    try {
+      const visibleDialogs = getVisibleDialogs();
+      for (const dlg of visibleDialogs) {
+        const txt = normText((dlg && (dlg.innerText || dlg.textContent)) || '');
+        if (isTakeABreakDialogText(txt)) return true;
+      }
+    } catch (_e) { /* ignore */ }
+    return false;
+  }
+
+  function dismissTakeABreakDialog(opts) {
+    try {
+      const force = !!(opts && opts.force);
+      const now = Date.now();
+      if (!force && now - lastTakeBreakDismissAt < 3000) return false;
+      const visibleDialogs = getVisibleDialogs();
+      for (const dlg of visibleDialogs) {
+        if (dismissedTakeBreakDialogs && dlg && typeof dlg === 'object' && dismissedTakeBreakDialogs.has(dlg)) {
+          continue;
+        }
+        const txt = normText((dlg && (dlg.innerText || dlg.textContent)) || '');
+        if (!isTakeABreakDialogText(txt)) continue;
+        const btns = dlg.querySelectorAll ? dlg.querySelectorAll('button, [role="button"]') : [];
+        for (const btn of btns) {
+          const ariaDisabled = String((btn.getAttribute && btn.getAttribute('aria-disabled')) || '').toLowerCase() === 'true';
+          if (!isCssVisible(btn) || btn.disabled || ariaDisabled) continue;
+          const label = normText(btn.innerText || '')
+            || normText(btn.textContent || '')
+            || normText((btn.getAttribute && btn.getAttribute('aria-label')) || '');
+          if (/^(知道了|我知道了|好的|got\s+it|ok|okay|dismiss)$/i.test(label)) {
+            lastTakeBreakDismissAt = now;
+            if (dismissedTakeBreakDialogs && dlg && typeof dlg === 'object') {
+              dismissedTakeBreakDialogs.add(dlg);
+            }
+            try {
+              if (typeof btn.click === 'function') btn.click();
+            } catch (_e) { /* ignore */ }
+            return true;
+          }
+        }
+      }
+    } catch (_e) { /* ignore */ }
+    return false;
+  }
+
   function findDialogConfirmButton(pattern, testIdSelectors, excludeDialogs) {
     const allVisible = getVisibleDialogs();
     const visibleDialogs = (excludeDialogs && excludeDialogs.size)
@@ -2677,6 +2745,16 @@
     activeTurn = turnState;
 
     try {
+      if (dismissTakeABreakDialog({ force: true }) || hasVisibleTakeABreakDialog()) {
+        const dismissDeadline = Date.now() + 1500;
+        while (Date.now() < dismissDeadline) {
+          if (turnState.cancelled) return;
+          if (!hasVisibleTakeABreakDialog()) break;
+          await sleep(50);
+        }
+        if (turnState.cancelled) return;
+      }
+
       if (payload.newChat) {
         await openNewChat();
         if (turnState.cancelled) return;
@@ -3492,6 +3570,8 @@
     deleteConversation: deleteConversation,
     inspectSidebarHealth: inspectSidebarHealth,
     detectPageHealthIssues: detectPageHealthIssues,
+    emitHealthIfChanged: emitHealthIfChanged,
+    dismissTakeABreakDialog: dismissTakeABreakDialog,
     insertTextAtCursor: insertTextAtCursor,
     findChatModeButtons: findChatModeButtons
   };

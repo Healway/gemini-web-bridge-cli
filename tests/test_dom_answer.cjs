@@ -1092,6 +1092,211 @@ async function testTaskSubmitAckAcceptsClearedComposer() {
   assert.equal(doneEv.finalText, 'Task callback accepted');
 }
 
+function testDismissTakeABreakDialog() {
+  let activeDialogs = [];
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: (el) => el.style },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app', hostname: 'gemini.google.com' },
+    document: {
+      body: makeElement('body'),
+      querySelectorAll(sel) {
+        if (sel && sel.includes('mat-dialog-container')) return activeDialogs;
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout() {},
+    __GEMINI_BRIDGE_DISABLE_POLL__: true,
+  };
+  vm.runInNewContext(source, context);
+  const dismiss = context.GeminiBridgeDOM.dismissTakeABreakDialog;
+  assert.equal(typeof dismiss, 'function', 'dismissTakeABreakDialog must be exported');
+
+  function makeDialog(text, buttonLabels) {
+    const dlg = makeElement('mat-dialog-container');
+    dlg.innerText = text;
+    dlg.textContent = text;
+    const clicks = {};
+    const buttons = buttonLabels.map((lbl) => {
+      const btn = makeElement('button');
+      btn.innerText = lbl;
+      btn.textContent = lbl;
+      clicks[lbl] = 0;
+      btn.click = () => { clicks[lbl] += 1; };
+      return btn;
+    });
+    dlg.querySelectorAll = (sel) => (sel && sel.includes('button') ? buttons : []);
+    return { dlg, clicks };
+  }
+
+  // 1) Chinese "休息一下" dialog should be dismissed
+  const zh = makeDialog(
+    '休息一下\n你已经与 Gemini 聊了好一会儿。与你对话的是 AI 助理，而不是真人。如果有点累了，不如稍微休息一下吧。\n知道了',
+    ['知道了'],
+  );
+  activeDialogs = [zh.dlg];
+  assert.equal(dismiss(), true, 'Chinese take-a-break dialog must be dismissed');
+  assert.equal(zh.clicks['知道了'], 1, 'Got-it button must be clicked once');
+
+  // 2) Debounce within 3s and same dialog instance dedup should prevent double-clicking
+  assert.equal(dismiss(), false, 'immediate retry without force must be debounced');
+  assert.equal(dismiss({ force: true }), false, 'same dialog instance must not be clicked twice even with force');
+  assert.equal(zh.clicks['知道了'], 1, 'debounced/deduped call must not click again');
+
+  // 3) English "Take a break" dialog with force=true should be dismissed
+  const en = makeDialog(
+    "Take a break\nYou've been chatting with Gemini for a while. Remember you're talking to an AI assistant, not a human.\nGot it",
+    ['Got it'],
+  );
+  activeDialogs = [en.dlg];
+  assert.equal(dismiss({ force: true }), true, 'English take-a-break dialog must be dismissed');
+  assert.equal(en.clicks['Got it'], 1, 'English Got it button must be clicked');
+
+  // 4) Unrelated confirmation dialogs (e.g. Delete chat) must NEVER be clicked
+  const delDlg = makeDialog('删除对话？删除后将无法恢复。\n取消\n删除', ['取消', '删除', '知道了']);
+  activeDialogs = [delDlg.dlg];
+  assert.equal(dismiss({ force: true }), false, 'delete confirmation dialog must never be dismissed');
+  assert.equal(delDlg.clicks['删除'], 0);
+  assert.equal(delDlg.clicks['知道了'], 0);
+
+  // 5) Partial match without AI-assistant reminder context must NOT be clicked
+  const partialDlg = makeDialog('休息一下，系统维护中\n知道了', ['知道了']);
+  activeDialogs = [partialDlg.dlg];
+  assert.equal(dismiss({ force: true }), false, 'dialog missing AI-assistant context must not be dismissed');
+  assert.equal(partialDlg.clicks['知道了'], 0);
+
+  // 6) Multi-dialog coexistence + aria-label fallback + disabled/aria-disabled/hidden skip
+  const ariaDlg = makeElement('div');
+  ariaDlg.innerText = 'Time for a break\nYou have been chatting with Gemini for a while. Not a human.\n';
+  ariaDlg.textContent = ariaDlg.innerText;
+  let skippedClicks = 0;
+  let ariaClicks = 0;
+  const disabledBtn = makeElement('button');
+  disabledBtn.innerText = 'Got it';
+  disabledBtn.disabled = true;
+  disabledBtn.click = () => { skippedClicks += 1; };
+  const ariaDisabledBtn = makeElement('button');
+  ariaDisabledBtn.innerText = 'Got it';
+  ariaDisabledBtn.getAttribute = (k) => (k === 'aria-disabled' ? 'True' : '');
+  ariaDisabledBtn.click = () => { skippedClicks += 1; };
+  const hiddenBtn = makeElement('button');
+  hiddenBtn.innerText = 'Got it';
+  hiddenBtn.style = { display: 'none', visibility: 'hidden', opacity: '0' };
+  hiddenBtn.click = () => { skippedClicks += 1; };
+  const iconBtn = makeElement('button');
+  iconBtn.innerText = '   ';
+  iconBtn.textContent = '   ';
+  iconBtn.getAttribute = (k) => (k === 'aria-label' ? 'Got it' : '');
+  iconBtn.click = () => { ariaClicks += 1; };
+  ariaDlg.querySelectorAll = (sel) => (sel && sel.includes('button') ? [disabledBtn, ariaDisabledBtn, hiddenBtn, iconBtn] : []);
+  activeDialogs = [delDlg.dlg, ariaDlg];
+  assert.equal(dismiss({ force: true }), true, 'must dismiss take-a-break dialog via aria-label fallback when coexisting with other dialogs');
+  assert.equal(skippedClicks, 0, 'disabled/aria-disabled/hidden buttons must be skipped');
+  assert.equal(ariaClicks, 1, 'aria-label fallback button must be clicked once');
+  assert.equal(delDlg.clicks['删除'], 0, 'coexisting delete dialog must remain untouched');
+}
+
+function testEmitHealthDismissTakeABreak() {
+  let activeDialogs = [];
+  let scheduled = [];
+  let emitted = [];
+  let throwOnTimeout = false;
+
+  const editorEl = makeElement('div');
+  const convLink = makeElement('a');
+  convLink.getAttribute = (k) => (k === 'href' ? '/app/1234567890abcdef' : '');
+  convLink.innerText = 'Existing Chat';
+  convLink.textContent = 'Existing Chat';
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage(msg) {
+          emitted.push(msg);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: { getComputedStyle: (el) => el.style },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app', hostname: 'gemini.google.com' },
+    document: {
+      body: makeElement('body'),
+      querySelectorAll(sel) {
+        if (sel && sel.includes('mat-dialog-container')) return activeDialogs;
+        if (sel && sel.includes('a[href*="/app/"]')) return [convLink];
+        if (sel && (sel.includes('ql-editor') || sel.includes('contenteditable'))) {
+          return activeDialogs.length === 0 ? [editorEl] : [];
+        }
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout(fn, ms) {
+      if (throwOnTimeout) throw new Error('timer blocked');
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    __GEMINI_BRIDGE_DISABLE_POLL__: true,
+  };
+  vm.runInNewContext(source, context);
+  const emitHealth = context.GeminiBridgeDOM.emitHealthIfChanged;
+  assert.equal(typeof emitHealth, 'function', 'emitHealthIfChanged must be exported');
+
+  // Case 1: dialog present and closes on click -> suppresses unhealthy emit and schedules 1 recheck
+  let clicks = 0;
+  const dlg1 = makeElement('mat-dialog-container');
+  dlg1.innerText = '休息一下\n你已经与 Gemini 聊了好一会儿。与你对话的是 AI 助理，而不是真人。\n知道了';
+  dlg1.textContent = dlg1.innerText;
+  const btn1 = makeElement('button');
+  btn1.innerText = '知道了';
+  btn1.textContent = '知道了';
+  btn1.click = () => { clicks += 1; activeDialogs = []; };
+  dlg1.querySelectorAll = (sel) => (sel && sel.includes('button') ? [btn1] : []);
+  activeDialogs = [dlg1];
+
+  emitHealth();
+  assert.equal(clicks, 1, 'emitHealthIfChanged must click Got-it');
+  assert.equal(emitted.length, 0, 'must not emit unhealthy while dismissing dialog');
+  assert.equal(scheduled.length, 1, 'must schedule exactly one 500ms recheck');
+  assert.equal(scheduled[0].ms, 500);
+
+  // Trigger 500ms recheck -> dialog gone -> emits healthy
+  scheduled[0].fn();
+  assert.equal(emitted.length, 1, 'recheck must emit health status');
+  assert.equal(emitted[0].type, 'BRIDGE_EVENT');
+  assert.equal(emitted[0].event.type, 'HEALTH_CHANGED');
+  assert.equal(emitted[0].event.editorReady, true, 'editor must be ready after dialog closes');
+  assert.equal(emitted[0].event.pageHealthy, true, 'page must report healthy after dialog closes');
+  assert.equal(scheduled.length, 1, 'must not schedule extra rechecks once dismissed');
+
+  // Case 2: ineffective click (dialog stays) -> recheck does NOT create infinite 500ms loop
+  scheduled = [];
+  emitted = [];
+  const stickyDlg = makeElement('mat-dialog-container');
+  stickyDlg.innerText = '休息一下\n你已经与 Gemini 聊了好一会儿。与你对话的是 AI 助理，而不是真人。\n知道了';
+  stickyDlg.textContent = stickyDlg.innerText;
+  const stickyBtn = makeElement('button');
+  stickyBtn.innerText = '知道了';
+  stickyBtn.textContent = '知道了';
+  stickyBtn.click = () => {};
+  stickyDlg.querySelectorAll = (sel) => (sel && sel.includes('button') ? [stickyBtn] : []);
+  activeDialogs = [stickyDlg];
+
+  // First call is within 3s debounce from Case 1, so it proceeds straight to health check without scheduling
+  emitHealth();
+  assert.equal(scheduled.length, 0, 'debounced call must not chain 500ms timers');
+  assert.equal(emitted.length, 1, 'debounced sticky dialog must fall through to health reporting');
+  assert.equal(emitted[0].event.editorReady, false, 'blocked editor must report editorReady=false');
+
+  // Case 3: setTimeout throwing must not leak uncaught error
+  throwOnTimeout = true;
+  assert.doesNotThrow(() => emitHealth(), 'setTimeout error must be swallowed');
+}
+
 (async () => {
   await testEarlyCancelBeforeSend();
   await testLateReflowBeforeTurnDone();
@@ -1101,6 +1306,8 @@ async function testTaskSubmitAckAcceptsClearedComposer() {
   await testInsertTextAtCursorPastePreference();
   testChatModeIgnoresSidebarLabels();
   await testTaskSubmitAckAcceptsClearedComposer();
+  testDismissTakeABreakDialog();
+  testEmitHealthDismissTakeABreak();
 })().catch((err) => {
   console.error(err);
   process.exit(1);
