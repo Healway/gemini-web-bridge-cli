@@ -158,6 +158,9 @@ $extDir = Join-Path $Root "extension"
 
 function Hide-BridgeBrowserWindow {
     param([string]$BaseUrl)
+    $st = $null
+    $resp = $null
+    $sr = $null
     try {
         $req = [System.Net.WebRequest]::Create("${BaseUrl}/api/browser/visibility")
         $req.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
@@ -169,15 +172,18 @@ function Hide-BridgeBrowserWindow {
         $st = $req.GetRequestStream()
         $st.Write($bytes, 0, $bytes.Length)
         $st.Close()
+        $st = $null
         $resp = $req.GetResponse()
         $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
         $body = $sr.ReadToEnd()
-        $sr.Close()
-        $resp.Close()
         $res = $body | ConvertFrom-Json
         return [bool]($res -and $res.ok -and $res.windows -gt 0)
     } catch {
         return $false
+    } finally {
+        if ($sr) { try { $sr.Close() } catch {} }
+        if ($resp) { try { $resp.Close() } catch {} }
+        if ($st) { try { $st.Close() } catch {} }
     }
 }
 

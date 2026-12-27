@@ -2365,6 +2365,9 @@
         if (!isTakeABreakDialogText(txt)) continue;
         const btns = dlg.querySelectorAll ? dlg.querySelectorAll('button, [role="button"]') : [];
         for (const btn of btns) {
+          if (dismissedTakeBreakDialogs && btn && typeof btn === 'object' && dismissedTakeBreakDialogs.has(btn)) {
+            continue;
+          }
           const ariaDisabled = String((btn.getAttribute && btn.getAttribute('aria-disabled')) || '').toLowerCase() === 'true';
           if (!isCssVisible(btn) || btn.disabled || ariaDisabled) continue;
           const label = normText(btn.innerText || '')
@@ -2372,8 +2375,9 @@
             || normText((btn.getAttribute && btn.getAttribute('aria-label')) || '');
           if (/^(知道了|我知道了|好的|got\s+it|ok|okay|dismiss)$/i.test(label)) {
             lastTakeBreakDismissAt = now;
-            if (dismissedTakeBreakDialogs && dlg && typeof dlg === 'object') {
-              dismissedTakeBreakDialogs.add(dlg);
+            if (dismissedTakeBreakDialogs) {
+              if (dlg && typeof dlg === 'object') dismissedTakeBreakDialogs.add(dlg);
+              if (btn && typeof btn === 'object') dismissedTakeBreakDialogs.add(btn);
             }
             try {
               if (typeof btn.click === 'function') btn.click();

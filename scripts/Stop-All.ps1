@@ -9,7 +9,13 @@ if (Test-Path $ConfigPath) {
     try {
         $cfgTmp = Get-Content -Raw -Encoding UTF8 $ConfigPath | ConvertFrom-Json
         if ($cfgTmp.profiles -and $cfgTmp.profiles.root_dir) {
-            $ProfilesRoot = [string]$cfgTmp.profiles.root_dir
+            $candidateRoot = ([string]$cfgTmp.profiles.root_dir).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($candidateRoot) -and [System.IO.Path]::IsPathRooted($candidateRoot)) {
+                $fullRoot = [System.IO.Path]::GetFullPath($candidateRoot).TrimEnd('\', '/')
+                if ($fullRoot.Length -gt 2) {
+                    $ProfilesRoot = $fullRoot
+                }
+            }
         }
     } catch {}
 }
