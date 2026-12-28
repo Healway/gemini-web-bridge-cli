@@ -58,7 +58,16 @@ function Get-BridgeConfig {
 
     if ($cfgObj) {
         if ($cfgObj.PSObject.Properties['host'] -and -not [string]::IsNullOrWhiteSpace([string]$cfgObj.host)) {
-            $bridgeHost = ([string]$cfgObj.host).Trim()
+            $rawHost = ([string]$cfgObj.host).Trim()
+            if ($rawHost -eq '0.0.0.0') {
+                $bridgeHost = '127.0.0.1'
+            } elseif ($rawHost -eq '::' -or $rawHost -eq '[::]') {
+                $bridgeHost = '[::1]'
+            } elseif ($rawHost.Contains(':') -and -not $rawHost.StartsWith('[')) {
+                $bridgeHost = "[$rawHost]"
+            } else {
+                $bridgeHost = $rawHost
+            }
         }
         if ($cfgObj.PSObject.Properties['port'] -and $cfgObj.port) {
             $parsedPort = 0
@@ -383,10 +392,10 @@ function Start-BridgeService {
 function Invoke-SelfAction([string]$Act) {
     $argList = @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-        '-File', $script:SelfPath, '-Action', $Act, '-Browser', $Browser, '-Lang', $script:UiLang
+        '-File', "`"$script:SelfPath`"", '-Action', $Act, '-Browser', $Browser, '-Lang', $script:UiLang
     )
     if (-not [string]::IsNullOrWhiteSpace($Profile)) {
-        $argList += @('-Profile', $Profile)
+        $argList += @('-Profile', "`"$Profile`"")
     }
     Start-Process -FilePath $script:PsExe -ArgumentList $argList -WindowStyle Hidden | Out-Null
 }
@@ -621,7 +630,7 @@ function Start-TrayWatch {
 
         $miCompanion.Add_Click({
             if (Test-Path -LiteralPath $script:OpenCompanionScript) {
-                Start-Process -FilePath $script:PsExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $script:OpenCompanionScript) -WindowStyle Hidden | Out-Null
+                Start-Process -FilePath $script:PsExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$script:OpenCompanionScript`"") -WindowStyle Hidden | Out-Null
             }
         })
 
