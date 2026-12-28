@@ -296,6 +296,14 @@ Each Google account uses an isolated profile folder (`profiles/<id>/`) with inde
 - **CLI (Windows)**: `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Switch-Profile.ps1 -Profile work -Label "Work Account"`.
 - **CLI (macOS)**: `./scripts/mac/switch-profile.sh --profile work --label "Work Account"`.
 
+### Optional: Windows System Tray Monitor (`scripts/Tray-Watch.ps1`)
+
+Strictly opt-in (zero external dependencies; does not install itself or modify startup tasks). Polls `/api/health` (`page_healthy`) with loopback proxy bypass and provides quick tray actions to start/stop/restart the engine, toggle browser visibility (`/api/browser/visibility`), or open `/ui`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .\scripts\Tray-Watch.ps1
+```
+
 ---
 
 ## Usage Risk, Fair Use & Native Tool Call Notes
