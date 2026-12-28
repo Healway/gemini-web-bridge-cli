@@ -290,6 +290,14 @@ flowchart LR
 - **命令行切换（Windows）**：`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Switch-Profile.ps1 -Profile work -Label "工作号"`；
 - **命令行切换（macOS）**：`./scripts/mac/switch-profile.sh --profile work --label "工作号"`。
 
+### 可选：Windows 系统托盘看守脚本（`scripts/Tray-Watch.ps1`）
+
+纯可选零依赖 PowerShell + WinForms 托盘工具（不自动安装、不写开机自启）。本地请求自动绕过系统代理，基于 `/api/health`（含 `page_healthy`）实时显示绿/黄/灰状态灯，支持右键快速启停/重启服务、显隐后台浏览器（`/api/browser/visibility`）以及打开伴生面板 `/ui`：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .\scripts\Tray-Watch.ps1
+```
+
 ---
 
 ## 风险提示、合理使用与 Tool Call 说明
