@@ -474,3 +474,74 @@ def test_streaming_emits_missing_tail_and_filters_thought_in_non_stream(
             gen_txt = r_gen.json()["candidates"][0]["content"]["parts"][0]["text"]
             assert gen_txt == "Hello complete tail!"
             assert "internal thought" not in gen_txt
+
+
+def test_config_default_model_and_thinking_level_forwarded(tmp_path: Path, monkeypatch) -> None:
+    """/api/config persists gemini_model & thinking_level and execute_web_turn forwards them in SEND_PROMPT."""
+    from fastapi.testclient import TestClient
+
+    from bridge import server as srv
+
+    cfg_copy = json.loads(json.dumps(srv.state.config))
+    cfg_copy["gemini_mode"] = "chat"
+    cfg_copy["gemini_model"] = ""
+    cfg_copy["thinking_level"] = ""
+    monkeypatch.setattr(srv, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(srv.state, "config", cfg_copy)
+    srv.state.session.reset()
+    token = srv.state.token
+    headers = {"x-goog-api-key": token}
+    sent_payloads = []
+
+    with TestClient(srv.app) as client:
+        r_cfg = client.post(
+            "/api/config",
+            json={"gemini_mode": "chat", "gemini_model": "Neon", "thinking_level": "high"},
+        )
+        assert r_cfg.status_code == 200
+        saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+        assert saved["gemini_mode"] == "chat"
+        assert saved["gemini_model"] == "Neon"
+        assert saved["thinking_level"] == "high"
+
+        with client.websocket_connect(f"/ws/extension?token={token}&profileId=default") as ws:
+            ws.send_json(
+                {
+                    "type": "HELLO",
+                    "version": "1.3.14-bridge",
+                    "clientId": "mock_pref",
+                    "profileId": "default",
+                    "tabId": 101,
+                    "url": "https://gemini.google.com/app",
+                    "activeModel": "Hydrogen",
+                    "editorReady": True,
+                }
+            )
+            assert client.get("/api/health").json()["extension_connected"] is True
+
+            def responder() -> None:
+                cmd = ws.receive_json()
+                sent_payloads.append(cmd)
+                ws.send_json(
+                    {
+                        "type": "TURN_DONE",
+                        "turnId": cmd["turnId"],
+                        "finalText": "OK",
+                        "toolCards": 0,
+                    }
+                )
+
+            t = threading.Thread(target=responder)
+            t.start()
+            resp = client.post(
+                "/v1beta/models/gemini-web:generateContent",
+                headers=headers,
+                json={"contents": [{"role": "user", "parts": [{"text": "Hi"}]}]},
+            )
+            t.join(timeout=5)
+
+            assert resp.status_code == 200
+            assert len(sent_payloads) == 1
+            assert sent_payloads[0]["preferredMode"] == "chat"
+            assert sent_payloads[0]["preferredModel"] == "Neon"
+            assert sent_payloads[0]["preferredThinkingLevel"] == "high"

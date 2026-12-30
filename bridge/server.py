@@ -740,6 +740,8 @@ async def execute_web_turn(
         if preferred_mode_override
         else str(state.config.get("gemini_mode") or "task").lower()
     )
+    preferred_model = str(state.config.get("gemini_model") or "").strip()
+    preferred_thinking = str(state.config.get("thinking_level") or "").strip()
     payload = {
         "type": "SEND_PROMPT",
         "turnId": turn_id,
@@ -764,6 +766,10 @@ async def execute_web_turn(
             "extra_prefix_scope": mcp.get("extra_prefix_scope", "first_turn"),
         },
     }
+    if preferred_model and preferred_model.lower() != "keep":
+        payload["preferredModel"] = preferred_model
+    if preferred_thinking and preferred_thinking.lower() != "keep":
+        payload["preferredThinkingLevel"] = preferred_thinking
     if isinstance(target_tab_id, int) and target_tab_id > 0:
         payload["targetTabId"] = target_tab_id
         if strict_target_tab:
@@ -2709,6 +2715,12 @@ async def api_update_config(request: Request) -> JSONResponse:
             state.config[section] = cur
     if "gemini_mode" in patch and str(patch["gemini_mode"]).lower() in {"chat", "task", "keep"}:
         state.config["gemini_mode"] = str(patch["gemini_mode"]).lower()
+    if "gemini_model" in patch and isinstance(patch["gemini_model"], str):
+        state.config["gemini_model"] = patch["gemini_model"].strip()[:64]
+    if "thinking_level" in patch and isinstance(patch["thinking_level"], str):
+        tl = patch["thinking_level"].strip().lower()
+        if tl in {"", "keep", "minimal", "low", "medium", "high", "max", "auto", "极简", "低", "中", "高", "最高", "自动"}:
+            state.config["thinking_level"] = tl
 
     # Keep active profile's app_name/chip_query aligned if edited
     if "mcp_prefix" in patch:
