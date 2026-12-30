@@ -506,6 +506,7 @@ def test_ephemeral_tab_pinning_and_stale_url_or_same_id_safety_guards(
                     {
                         "type": "TURN_DONE",
                         "turnId": c_send2["turnId"],
+                        "tabId": 43,
                         "finalText": "Still old chat",
                         "url": "https://gemini.google.com/app/keepme888",
                     }
@@ -640,3 +641,291 @@ def test_ephemeral_tab_pinning_and_stale_url_or_same_id_safety_guards(
                 "NEW_CHAT",
                 "SEND_PROMPT",
             ]
+
+
+def test_format_title_prefix_and_extract_auto_bracket_title() -> None:
+    assert srv._format_title_prefix("", "【代码审查】") == "【代码审查】"
+    assert srv._format_title_prefix("", "[CLI-DSH]") == "[CLI-DSH]"
+    assert srv._format_title_prefix("", "DSH") == "[CLI-DSH]"
+
+    assert srv._extract_auto_bracket_title(
+        "【代码审查】验证默认模型与高思考配置：请用一句话回复收到"
+    ) == ("【代码审查】验证默认模型与高思考配置", "")
+
+    # Half-width colon without following whitespace (e.g. IP:port) must NOT split the topic
+    assert srv._extract_auto_bracket_title(
+        "【系统核查】127.0.0.1:18765 端口连通性核查：请检查状态"
+    ) == ("【系统核查】127.0.0.1:18765 端口连通性核查", "")
+
+    # Multi-line piped stdin keeps only first-line topic
+    assert srv._extract_auto_bracket_title(
+        "【CLI任务】审查当前Diff的边界问题\n\n---\n[Piped Stdin]\ndiff --git a/x b/x"
+    ) == ("【CLI任务】审查当前Diff的边界问题", "")
+
+    # Tag followed immediately by colon or end-of-line falls back to prefix mode
+    assert srv._extract_auto_bracket_title("【代码审查】：无主题直接进正文") == ("", "【代码审查】")
+    assert srv._extract_auto_bracket_title("【代码审查】") == ("", "【代码审查】")
+
+    # Plain prompts and English bracket headers must not trigger auto-lock
+    assert srv._extract_auto_bracket_title("普通提问内容") == ("", "")
+    assert srv._extract_auto_bracket_title("[System Context]\nhello") == ("", "")
+
+    # Internal question mark stays inside topic; over-long caller bracket is not stripped before check
+    assert srv._extract_auto_bracket_title("【核查】为什么失败？原因分析：请排查") == (
+        "【核查】为什么失败？原因分析",
+        "",
+    )
+    assert srv._is_enabled_flag("false") is False
+    assert srv._is_enabled_flag(0) is False
+    assert srv._is_enabled_flag("true") is True
+
+
+def test_parse_lifecycle_options_x_title_and_percent_decoded_headers() -> None:
+    from urllib.parse import quote
+
+    opts = srv._parse_conversation_lifecycle_options(
+        {"x_title": "【代码审查】自定义完整标题"},
+        headers={},
+    )
+    assert opts["title"] == "【代码审查】自定义完整标题"
+    assert opts["ephemeral"] is False
+
+    hdr_opts = srv._parse_conversation_lifecycle_options(
+        {},
+        headers={"X-Bridge-Title": quote("【代码审查】测试")},
+    )
+    assert hdr_opts["title"] == "【代码审查】测试"
+
+    eph_opts = srv._parse_conversation_lifecycle_options(
+        {"x_title": "【代码审查】临时会话", "x_ephemeral": True},
+        headers={},
+    )
+    assert eph_opts["title"] == ""
+    assert eph_opts["title_prefix"] == ""
+    assert eph_opts["ephemeral"] is True
+
+    with pytest.raises(HTTPException) as exc:
+        srv._parse_conversation_lifecycle_options({"x_title": 123})
+    assert exc.value.status_code == 400
+
+
+def test_gemini_sse_auto_locks_bracket_title_only_on_fresh_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reset_bridge_state(tmp_path, monkeypatch)
+    token = srv.state.token
+    headers = {"x-goog-api-key": token}
+    rename_cmds: List[Dict[str, Any]] = []
+
+    with TestClient(srv.app) as client:
+        with client.websocket_connect(f"/ws/extension?token={token}&profileId=default") as ws:
+            ws.send_json(
+                {
+                    "type": "HELLO",
+                    "version": "1.3.14-bridge",
+                    "clientId": "mock_sse_title",
+                    "profileId": "default",
+                    "tabId": 77,
+                    "url": "https://gemini.google.com/app",
+                    "activeModel": "Neon",
+                    "editorReady": True,
+                }
+            )
+            assert client.get("/api/health").json()["extension_connected"] is True
+
+            def responder() -> None:
+                # Turn 1: fresh /app -> /app/freshconv111 => MUST send RENAME_CONVERSATION with full locked title
+                c1 = ws.receive_json()
+                assert c1["type"] == "SEND_PROMPT"
+                ws.send_json(
+                    {
+                        "type": "TURN_DONE",
+                        "turnId": c1["turnId"],
+                        "finalText": "收到",
+                        "url": "https://gemini.google.com/app/freshconv111",
+                    }
+                )
+                r1 = ws.receive_json()
+                rename_cmds.append(r1)
+                assert r1["type"] == "RENAME_CONVERSATION"
+                assert r1["title"] == "【代码审查】验证默认模型与高思考配置"
+                assert r1["conversationId"] == "freshconv111"
+                assert r1["settleTitleMs"] > 0
+                assert r1["verifyAfterMs"] > 0
+                ws.send_json(
+                    {
+                        "type": "CONVERSATION_RENAMED",
+                        "requestId": r1["requestId"],
+                        "ok": True,
+                        "title": r1["title"],
+                    }
+                )
+
+                # Turn 2: already on /app/freshconv111 => MUST NOT auto-rename again
+                c2 = ws.receive_json()
+                assert c2["type"] == "SEND_PROMPT"
+                ws.send_json(
+                    {
+                        "type": "TURN_DONE",
+                        "turnId": c2["turnId"],
+                        "finalText": "第二轮回复",
+                        "url": "https://gemini.google.com/app/freshconv111",
+                    }
+                )
+
+                # Turn 3: explicit x_title on existing chat MUST rename
+                c3 = ws.receive_json()
+                assert c3["type"] == "SEND_PROMPT"
+                ws.send_json(
+                    {
+                        "type": "TURN_DONE",
+                        "turnId": c3["turnId"],
+                        "finalText": "第三轮回复",
+                        "url": "https://gemini.google.com/app/freshconv111",
+                    }
+                )
+                r3 = ws.receive_json()
+                rename_cmds.append(r3)
+                assert r3["type"] == "RENAME_CONVERSATION"
+                assert r3["title"] == "【代码审查】手动覆盖标题"
+                ws.send_json(
+                    {
+                        "type": "CONVERSATION_RENAMED",
+                        "requestId": r3["requestId"],
+                        "ok": True,
+                        "title": r3["title"],
+                    }
+                )
+
+            t = threading.Thread(target=responder, daemon=True)
+            t.start()
+
+            resp1 = client.post(
+                "/v1beta/models/gemini-web:streamGenerateContent?alt=sse",
+                headers=headers,
+                json={
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {"text": "/raw 【代码审查】验证默认模型与高思考配置：请简短回复"}
+                            ],
+                        }
+                    ]
+                },
+            )
+            assert resp1.status_code == 200
+            assert "收到" in resp1.text
+
+            resp2 = client.post(
+                "/v1beta/models/gemini-web:streamGenerateContent?alt=sse",
+                headers=headers,
+                json={
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [{"text": "/raw 【代码审查】第二轮追问：不该重命名"}],
+                        }
+                    ]
+                },
+            )
+            assert resp2.status_code == 200
+            assert "第二轮回复" in resp2.text
+
+            resp3 = client.post(
+                "/v1beta/models/gemini-web:streamGenerateContent?alt=sse",
+                headers=headers,
+                json={
+                    "x_title": "【代码审查】手动覆盖标题",
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [{"text": "请回复"}],
+                        }
+                    ],
+                },
+            )
+            assert resp3.status_code == 200
+            assert "第三轮回复" in resp3.text
+
+            t.join(timeout=5)
+            assert not t.is_alive()
+            assert len(rename_cmds) == 2
+
+
+def test_cli_stream_plain_forwards_lifecycle_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bridge import cli
+
+    captured: Dict[str, Any] = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def iter_lines(self):
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}'
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"guarded_meta":{"title_locked":"【代码审查】标题透传测试","title_locked_applied":true}}'
+
+    class FakeClient:
+        def stream(self, method: str, url: str, headers=None, json=None, timeout=None):
+            captured["method"] = method
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return FakeResponse()
+
+    rc = cli.stream_plain(
+        FakeClient(),  # type: ignore[arg-type]
+        "http://127.0.0.1:18765",
+        "tok",
+        "/raw 【代码审查】标题透传测试：ok",
+        json_output=True,
+        caller="【代码审查】",
+        title="【代码审查】标题透传测试",
+        title_prefix="【代码审查】",
+        ephemeral=False,
+    )
+    assert rc == 0
+    assert captured["json"]["x_title"] == "【代码审查】标题透传测试"
+    assert captured["json"]["x_title_prefix"] == "【代码审查】"
+    assert captured["json"]["x_caller"] == "【代码审查】"
+    assert "x_ephemeral" not in captured["json"]
+
+
+def test_cli_stream_plain_emits_meta_in_json(capsys: pytest.CaptureFixture[str]) -> None:
+    import json as _json
+    from bridge import cli
+
+    class FakeResponse:
+        status_code = 200
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def iter_lines(self):
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}'
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"guarded_meta":{"title_locked":"【代码审查】元信息透出","title_locked_applied":true}}'
+
+    class FakeClient:
+        def stream(self, method: str, url: str, headers=None, json=None, timeout=None):
+            return FakeResponse()
+
+    rc = cli.stream_plain(
+        FakeClient(),  # type: ignore[arg-type]
+        "http://127.0.0.1:18765",
+        "tok",
+        "/raw 【代码审查】元信息透出：test",
+        json_output=True,
+    )
+    assert rc == 0
+    parsed = _json.loads(capsys.readouterr().out)
+    assert parsed["ok"] is True
+    assert parsed["meta"]["title_locked_applied"] is True
