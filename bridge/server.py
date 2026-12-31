@@ -2254,10 +2254,31 @@ async def stream_turn_chunks(
             if not directive.arg and not parsed.images:
                 yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
                 return
-            # Fall through to send the remaining prompt
-            raw_user_turn_text = directive.arg
-            prompt_to_send = directive.arg
-            apply_prefix = _should_apply_prefix(None)
+            # Fall through to send the remaining prompt (unwrap stacked /raw, /web, or /mcp after /new)
+            nested = parse_slash_directive(directive.arg)
+            if nested.command == "raw":
+                raw_user_turn_text = nested.arg
+                prompt_to_send = nested.arg
+                apply_prefix = False
+            elif nested.command == "web":
+                raw_user_turn_text = nested.arg
+                prompt_to_send = (
+                    "Use native Google Search to find accurate, up-to-date information and include clickable "
+                    "Markdown citation links for your sources.\n\n"
+                    f"{nested.arg}"
+                )
+                apply_prefix = False
+            elif nested.command == "mcp":
+                raw_user_turn_text = nested.arg
+                prompt_to_send = nested.arg
+                apply_prefix = True
+            else:
+                raw_user_turn_text = directive.arg
+                prompt_to_send = directive.arg
+                apply_prefix = _should_apply_prefix(None)
+            if not raw_user_turn_text and not parsed.images:
+                yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
+                return
         # 5) /handoff or /handoff <next_prompt>
         elif directive.command == "handoff":
             yield build_gemini_chunk("> [Handoff: summarizing current chat before rolling over...]\n\n", model_version=model_alias)
