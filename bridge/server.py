@@ -120,6 +120,8 @@ def load_config() -> Dict[str, Any]:
         "media": {"auto_open_image": False, "min_capture_px": 128},
         "stream": {"settle_ms": 1000, "turn_timeout_s": 600},
         "auto_lock_bracket_title": True,
+        "auto_title_timestamp": False,
+        "auto_fallback_title_prefix": "",
         "context_guard": {
             "soft_warn_turns": 30,
             "soft_warn_tokens": 120000,
@@ -205,6 +207,23 @@ class BridgeState:
         self.shutdown_requested: bool = False
         self.uvicorn_server: Any = None
         self.shutdown_callback: Any = None
+        # conv_id -> (kind: "title" | "prefix", base_key: str, final_label: str)
+        self.stamped_conv_ids: Dict[str, Tuple[str, str, str]] = {}
+
+    def remember_stamped_conv(
+        self,
+        conv_id: str,
+        kind: str,
+        base_key: str,
+        final_label: str,
+        max_entries: int = 500,
+    ) -> None:
+        if not conv_id:
+            return
+        self.stamped_conv_ids.pop(conv_id, None)
+        self.stamped_conv_ids[conv_id] = (kind, base_key, final_label)
+        while len(self.stamped_conv_ids) > max_entries:
+            self.stamped_conv_ids.pop(next(iter(self.stamped_conv_ids)))
 
     def active_profile_id(self) -> str:
         return str((self.config.get("profiles") or {}).get("active") or "default")
@@ -1209,6 +1228,56 @@ def _is_enabled_flag(val: Any, default: bool = True) -> bool:
     return default
 
 
+_ASCII_BRACKET_STOPWORDS = frozenset({
+    "error", "warn", "warning", "info", "debug", "trace", "fatal",
+    "todo", "fixme", "note", "ok", "fail", "failed", "context",
+    "system", "stdin", "stdout", "stderr", "attachment", "image",
+    "file", "done", "wip", "draft", "test", "user", "assistant",
+    "prompt", "output", "input", "log", "logs", "http", "https",
+    "json", "xml", "yaml", "bug", "fix", "feat", "feature", "docs", "doc",
+    "refactor", "chore", "perf", "ci", "build", "style", "revert", "hotfix",
+    "patch", "alert", "notice", "tip", "hint", "summary", "update", "breaking",
+    "get", "post", "put", "delete", "head", "options", "trace", "connect",
+    "readme", "usage", "example", "examples", "ref", "refs", "reference",
+    "references", "source", "link", "url", "api", "cmd", "exec", "run",
+    "stdout", "stderr", "ok", "fail", "failed", "pass", "passed", "skip", "skipped",
+})
+_ASCII_CALLER_TAG_RE = re.compile(r"^[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff·_-]{1,31}$")
+_TITLE_TS_RE = re.compile(r"(?:^|[·\-_\s])\d{4}-\d{4}(?:$|[·\-_\s])")
+_TITLE_TS_STRIP_RE = re.compile(r"(?:[·\-_\s]+\d{4}-\d{4}(?=$|[·\-_\s])|^\d{4}-\d{4}[·\-_\s]+|^\d{4}-\d{4}$)")
+_LEADING_BRACKET_TAG_RE = re.compile(
+    r"^(?:(【[^】\r\n]{1,64}】)|(［[^］\r\n]{1,64}］)|(\[[^\]\r\n]{1,64}\]))(.*)$"
+)
+
+
+def _format_title_timestamp(now: Optional[datetime] = None) -> str:
+    return (now if now is not None else datetime.now()).strftime("%m%d-%H%M")
+
+
+def _is_bracketed_tag(text: str) -> bool:
+    return any(text.startswith(a) and text.endswith(b) for a, b in (("[", "]"), ("【", "】"), ("［", "］")))
+
+
+def _title_dedup_base(label: str) -> str:
+    """Normalize a title or prefix by stripping MMDD-HHMM timestamps from its leading tag."""
+    cleaned = _sanitize_title_text(label, max_len=120)
+    if not cleaned:
+        return ""
+    m = _LEADING_BRACKET_TAG_RE.match(cleaned)
+    if m:
+        raw_tag = m.group(1) or m.group(2) or m.group(3) or ""
+        rest = (m.group(4) or "").strip()
+        open_b, close_b = raw_tag[0], raw_tag[-1]
+        inner = raw_tag[1:-1].strip()
+        base_inner = _TITLE_TS_STRIP_RE.sub("", inner).strip("·-_ ")
+        base_tag = f"{open_b}{base_inner}{close_b}"
+        if rest:
+            sep = " " if close_b == "]" else ""
+            return f"{base_tag}{sep}{rest}"
+        return base_tag
+    return _TITLE_TS_STRIP_RE.sub("", cleaned).strip("·-_ ")
+
+
 def _format_title_prefix(title_prefix: str = "", caller: str = "") -> str:
     pref = _sanitize_title_text(title_prefix, max_len=48)
     if pref:
@@ -1216,37 +1285,96 @@ def _format_title_prefix(title_prefix: str = "", caller: str = "") -> str:
     cal = _sanitize_title_text(caller, max_len=48)
     if not cal:
         return ""
-    if (cal.startswith("[") and cal.endswith("]")) or (cal.startswith("【") and cal.endswith("】")):
+    if _is_bracketed_tag(cal):
         return cal[:48]
-    return f"[CLI-{cal}]"[:48]
+    max_cal = max(1, 48 - len("[CLI-") - 1)
+    return f"[CLI-{cal[:max_cal]}]"
+
+
+def _format_fallback_prefix(raw: str) -> str:
+    cleaned = _sanitize_title_text(raw, max_len=48)
+    if not cleaned:
+        return ""
+    return cleaned[:48] if _is_bracketed_tag(cleaned) else f"[{cleaned[:46]}]"
+
+
+def _inject_timestamp_into_tag(tag: str, ts: str, *, max_len: int = 48) -> Tuple[str, bool]:
+    cleaned = _sanitize_title_text(tag, max_len=max_len)
+    if not cleaned or not ts:
+        return cleaned, False
+    for open_b, close_b in (("[", "]"), ("【", "】"), ("［", "］")):
+        if cleaned.startswith(open_b) and cleaned.endswith(close_b):
+            inner = cleaned[1:-1].strip()
+            if not inner or _TITLE_TS_RE.search(inner):
+                return cleaned, False
+            max_inner = max(1, max_len - 2 - 1 - len(ts))
+            return f"{open_b}{inner[:max_inner]}·{ts}{close_b}", True
+    if _TITLE_TS_RE.search(cleaned):
+        return cleaned, False
+    max_base = max(1, max_len - 1 - len(ts))
+    return f"{cleaned[:max_base]}·{ts}", True
+
+
+def _ensure_explicit_title_timestamp(title: str, ts: str) -> Tuple[str, bool]:
+    cleaned = _sanitize_title_text(title, max_len=120)
+    if not cleaned or not ts:
+        return cleaned, False
+    m = _LEADING_BRACKET_TAG_RE.match(cleaned)
+    if not m:
+        return cleaned, False
+    raw_tag = m.group(1) or m.group(2) or m.group(3) or ""
+    rest = m.group(4) or ""
+    new_tag, injected = _inject_timestamp_into_tag(raw_tag, ts, max_len=120)
+    if not injected:
+        return cleaned, False
+    tail = rest.strip()
+    if tail:
+        sep = " " if new_tag.endswith("]") else ""
+        budget = max(0, 120 - len(new_tag) - len(sep))
+        tail_clean = _sanitize_title_text(tail, max_len=budget)
+        return _sanitize_title_text(f"{new_tag}{sep}{tail_clean}", max_len=120), True
+    return new_tag, True
 
 
 def _extract_auto_bracket_title(prompt_text: str) -> Tuple[str, str]:
-    """Extract (explicit_title, prefix) from a leading Chinese full-width bracket tag.
-
-    Only matches full-width `【...】` on the first line so English wrappers like
-    `[System Context]` or `[Piped Stdin]` never trigger auto-rename.
-    """
     stripped = str(prompt_text or "").lstrip()
     if not stripped:
         return "", ""
     first_line = stripped.splitlines()[0].strip()
-    m = re.match(r"^(【[^】\r\n]{1,32}】)(.*)$", first_line)
+    m = re.match(r"^(?:(【[^】\r\n]{1,32}】)|(［[^］\r\n]{1,32}］)|(\[[^\]\r\n]{1,32}\]))(.*)$", first_line)
     if not m:
         return "", ""
-    tag = _sanitize_title_text(m.group(1), max_len=48)
+    raw_tag = m.group(1) or m.group(2) or m.group(3) or ""
+    raw_rest = m.group(4) or ""
+    if m.group(2) or m.group(3):
+        inner = raw_tag[1:-1].strip()
+        if not inner or any(ch.isspace() for ch in inner):
+            return "", ""
+        if inner.lower() in _ASCII_BRACKET_STOPWORDS:
+            return "", ""
+        if not _ASCII_CALLER_TAG_RE.match(inner):
+            return "", ""
+        if (
+            raw_rest.startswith("(")
+            or raw_rest.startswith("[")
+            or raw_rest.startswith("［")
+            or raw_rest.lstrip().startswith("(")
+            or re.match(r"^:\s*https?://", raw_rest, re.IGNORECASE)
+        ):
+            return "", ""
+    tag = _sanitize_title_text(raw_tag, max_len=48)
     if not tag:
         return "", ""
-    rest = m.group(2).strip()
+    rest = raw_rest.strip()
     if not rest or rest.startswith("：") or rest.startswith(":"):
         return "", tag
     head_part = re.split(r"：|:\s+|[。；]|\s+---\s+", rest, maxsplit=1)[0]
-    topic_budget = max(0, 120 - len(tag))
+    sep = " " if tag.endswith("]") else ""
+    topic_budget = max(0, 120 - len(tag) - len(sep))
     topic = _sanitize_title_text(head_part, max_len=topic_budget).rstrip("：:;；,，。-—– ")
     if topic:
-        return _sanitize_title_text(f"{tag}{topic}", max_len=120), ""
+        return _sanitize_title_text(f"{tag}{sep}{topic}", max_len=120), ""
     return "", tag
-
 
 def _parse_conversation_lifecycle_options(
     body: Dict[str, Any],
@@ -1341,7 +1469,9 @@ async def _apply_post_turn_lifecycle(
     """Best-effort post-turn rename or ephemeral delete; never fails a completed turn."""
     meta: Dict[str, Any] = {}
     auto_enabled = _is_enabled_flag(state.config.get("auto_lock_bracket_title", True), default=True)
-    if not lifecycle_options and not (started_fresh_chat and auto_enabled):
+    auto_ts_enabled = _is_enabled_flag(state.config.get("auto_title_timestamp", False), default=False)
+    fallback_prefix = _format_fallback_prefix(str(state.config.get("auto_fallback_title_prefix") or ""))
+    if not lifecycle_options and not (started_fresh_chat and (auto_enabled or fallback_prefix)):
         return meta
     ephemeral = bool((lifecycle_options or {}).get("ephemeral"))
     explicit_title = str((lifecycle_options or {}).get("title") or "")
@@ -1383,6 +1513,7 @@ async def _apply_post_turn_lifecycle(
             deleted_ok = bool(del_resp.get("type") == "CONVERSATION_DELETED" and del_resp.get("ok") and not tab_mismatch)
             meta["ephemeral_deleted"] = deleted_ok
             if deleted_ok:
+                state.stamped_conv_ids.pop(post_conv_id, None)
                 state.session.reset()
                 state.session.pending_handoff_brief = ""
                 ext.url = str(del_resp.get("url") or "https://gemini.google.com/app")
@@ -1399,18 +1530,50 @@ async def _apply_post_turn_lifecycle(
 
     post_conv_id = _extract_conv_id(post_conv_url)
     auto_triggered = False
-    if not explicit_title and not title_prefix and started_fresh_chat and auto_enabled:
+    if not explicit_title and not title_prefix and started_fresh_chat:
         if post_conv_id and post_conv_id != pre_turn_conv_id:
-            auto_title, auto_prefix = _extract_auto_bracket_title(auto_prompt_text)
-            if auto_title:
-                explicit_title = auto_title
-                auto_triggered = True
-            elif auto_prefix:
-                title_prefix = auto_prefix
+            if auto_enabled:
+                auto_title, auto_prefix = _extract_auto_bracket_title(auto_prompt_text)
+                if auto_title:
+                    explicit_title = auto_title
+                    auto_triggered = True
+                elif auto_prefix:
+                    title_prefix = auto_prefix
+                    auto_triggered = True
+            if not explicit_title and not title_prefix and fallback_prefix:
+                title_prefix = fallback_prefix
                 auto_triggered = True
 
     if explicit_title or title_prefix:
         rename_conv_id = post_conv_id if auto_triggered else _extract_conv_id(post_conv_url or ext.url)
+        rename_kind = "title" if explicit_title else "prefix"
+        dedup_base = _title_dedup_base(explicit_title or title_prefix)
+        if auto_ts_enabled:
+            ts = _format_title_timestamp()
+            if explicit_title:
+                explicit_title, _ = _ensure_explicit_title_timestamp(explicit_title, ts)
+            elif title_prefix:
+                title_prefix, _ = _inject_timestamp_into_tag(title_prefix, ts)
+
+        stored_entry = state.stamped_conv_ids.get(rename_conv_id) if rename_conv_id else None
+        if (
+            stored_entry is not None
+            and stored_entry[0] == rename_kind
+            and stored_entry[1] == dedup_base
+        ):
+            stored_label = stored_entry[2]
+            if explicit_title:
+                meta["title_locked"] = stored_label
+                meta["title_locked_effective"] = stored_label
+                meta["title_locked_applied"] = False
+                meta["title_locked_skipped"] = True
+            else:
+                meta["title_prefix"] = stored_label
+                meta["title_prefix_effective"] = stored_label
+                meta["title_prefix_applied"] = False
+                meta["title_prefix_skipped"] = True
+            return meta
+
         label = explicit_title or title_prefix
         try:
             ren_payload: Dict[str, Any] = {
@@ -1431,6 +1594,8 @@ async def _apply_post_turn_lifecycle(
                 timeout_s=28.0,
             )
             renamed_ok = bool(ren_resp.get("type") == "CONVERSATION_RENAMED" and ren_resp.get("ok"))
+            if renamed_ok and rename_conv_id:
+                state.remember_stamped_conv(rename_conv_id, rename_kind, dedup_base, label)
             if explicit_title:
                 meta["title_locked"] = explicit_title
                 meta["title_locked_applied"] = renamed_ok
