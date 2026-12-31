@@ -809,7 +809,13 @@ async def execute_web_turn(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 state.session.last_failed_prompt = prompt_text
-                yield {"kind": "error", "code": "timeout", "error": f"Bridge timed out after {int(timeout_s)}s."}
+                yield {
+                    "kind": "error",
+                    "code": "timeout",
+                    "error": f"Bridge timed out after {int(timeout_s)}s.",
+                    "turn_done_url": str(ext.url or ""),
+                    "turn_done_tab_id": ext.tab_id,
+                }
                 return
 
             try:
@@ -859,6 +865,9 @@ async def execute_web_turn(
                 code = ev.get("code") or "turn_error"
                 err_msg = ev.get("error") or "Unknown Gemini Web error"
                 dispatch_phase = str(ev.get("dispatchPhase") or "")
+                raw_err_url = str(ev.get("url") or "").strip()
+                if raw_err_url:
+                    ext.url = raw_err_url
                 state.session.last_failed_prompt = prompt_text
                 state.session.last_error = f"[{code}] {err_msg}"
                 yield {
@@ -866,6 +875,8 @@ async def execute_web_turn(
                     "code": code,
                     "error": err_msg,
                     "dispatch_phase": dispatch_phase,
+                    "turn_done_url": raw_err_url or str(ext.url or ""),
+                    "turn_done_tab_id": ev.get("tabId"),
                 }
                 return
             elif ev_type == "TURN_DONE":
@@ -1471,6 +1482,7 @@ async def _apply_post_turn_lifecycle(
     turn_done_tab_id: Optional[int] = None,
     started_fresh_chat: bool = False,
     auto_prompt_text: str = "",
+    verify_after_ms: int = 700,
 ) -> Dict[str, Any]:
     """Best-effort post-turn rename or ephemeral delete; never fails a completed turn."""
     meta: Dict[str, Any] = {}
@@ -1586,7 +1598,7 @@ async def _apply_post_turn_lifecycle(
                 "type": "RENAME_CONVERSATION",
                 "conversationId": rename_conv_id,
                 "settleTitleMs": 1800,
-                "verifyAfterMs": 700,
+                "verifyAfterMs": verify_after_ms,
             }
             if explicit_title:
                 ren_payload["title"] = explicit_title
@@ -1624,6 +1636,60 @@ async def _apply_post_turn_lifecycle(
             meta["rename_error"] = str(exc)
             logger.warning("Auto-rename (%s) exception: %s", label, exc)
     return meta
+
+
+async def _apply_timeout_best_effort_title(
+    ext: ExtensionConnection,
+    *,
+    lifecycle_options: Optional[Dict[str, Any]],
+    ephemeral_req: bool,
+    pre_turn_conv_id: str,
+    post_conv_url: str,
+    target_tab_id: Optional[int] = None,
+    turn_done_tab_id: Optional[int] = None,
+    started_fresh_chat: bool = False,
+    auto_prompt_text: str = "",
+) -> Dict[str, Any]:
+    """On turn timeout, best-effort lock title if a new /app/<id> exists; never delete ephemeral chats."""
+    if ephemeral_req:
+        return {}
+    timeout_conv_id = _extract_conv_id(post_conv_url)
+    if not timeout_conv_id:
+        return {}
+    if started_fresh_chat and pre_turn_conv_id and timeout_conv_id == pre_turn_conv_id:
+        return {}
+    safe_lc: Optional[Dict[str, Any]] = None
+    if lifecycle_options:
+        safe_lc = dict(lifecycle_options)
+        safe_lc["ephemeral"] = False
+    try:
+        # Stop any stuck generation first: Gemini Web ignores/rolls back sidebar renames
+        # while generation is still active (stopVisible=true), even if the dialog closes cleanly.
+        stop_payload: Dict[str, Any] = {"type": "STOP_TURN"}
+        if isinstance(target_tab_id, int) and target_tab_id > 0:
+            stop_payload["targetTabId"] = target_tab_id
+        try:
+            stop_resp = await state.send_ext_request(ext, stop_payload, timeout_s=5.0)
+            if isinstance(stop_resp, dict) and stop_resp.get("clickedStop"):
+                await asyncio.sleep(1.2)
+        except Exception as stop_exc:
+            logger.warning("Timeout pre-rename STOP_TURN failed for %s: %s", timeout_conv_id, stop_exc)
+
+        return await _apply_post_turn_lifecycle(
+            ext,
+            lifecycle_options=safe_lc,
+            ephemeral_started_fresh=False,
+            pre_turn_conv_id=pre_turn_conv_id,
+            post_conv_url=post_conv_url,
+            target_tab_id=target_tab_id,
+            turn_done_tab_id=turn_done_tab_id,
+            started_fresh_chat=started_fresh_chat,
+            auto_prompt_text=auto_prompt_text,
+            verify_after_ms=1200,
+        )
+    except Exception as exc:
+        logger.warning("Timeout best-effort title lock exception for %s: %s", timeout_conv_id, exc)
+        return {}
 
 
 async def _ensure_extension_page_healthy(ext: Optional[ExtensionConnection]) -> bool:
@@ -1796,6 +1862,18 @@ async def stream_turn_chunks(
                 elif ev["kind"] == "error":
                     raw_code = str(ev.get("code") or "turn_error")
                     err_text = str(ev.get("error") or "Gemini Web turn failed")
+                    if raw_code == "timeout":
+                        await _apply_timeout_best_effort_title(
+                            ext,
+                            lifecycle_options=lifecycle_options,
+                            ephemeral_req=ephemeral_req,
+                            pre_turn_conv_id=pre_turn_conv_id,
+                            post_conv_url=str(ev.get("turn_done_url") or ""),
+                            target_tab_id=pinned_tab_id,
+                            turn_done_tab_id=ev.get("turn_done_tab_id"),
+                            started_fresh_chat=(not pre_turn_conv_id or ephemeral_started_fresh),
+                            auto_prompt_text=parsed.text,
+                        )
                     mapped_code = _map_bridge_error_code(raw_code, err_text)
                     phase = str(ev.get("dispatch_phase") or "")
                     if phase in {"preflight_rejected", "failed_after_submit", "submission_uncertain"}:
@@ -2317,15 +2395,31 @@ async def stream_turn_chunks(
                 yield build_gemini_chunk(ev["text"], model_version=model_alias)
             elif ev["kind"] == "error":
                 code = ev.get("code", "error")
+                lc_meta: Dict[str, Any] = {}
+                if code == "timeout":
+                    lc_meta = await _apply_timeout_best_effort_title(
+                        ext,
+                        lifecycle_options=lifecycle_options,
+                        ephemeral_req=ephemeral_req,
+                        pre_turn_conv_id=pre_turn_conv_id,
+                        post_conv_url=str(ev.get("turn_done_url") or ""),
+                        target_tab_id=pinned_tab_id,
+                        turn_done_tab_id=ev.get("turn_done_tab_id"),
+                        started_fresh_chat=started_fresh_chat,
+                        auto_prompt_text=raw_user_turn_text,
+                    )
                 hint = ""
                 if code == "context_limit":
                     hint = "\n\n> Your last prompt was cached. Run `/handoff` or `/new` to open a fresh chat and continue cleanly."
-                yield build_gemini_chunk(
+                err_chunk = build_gemini_chunk(
                     f"\n\n**Gemini Web Error (`{code}`):** {ev.get('error')}{hint}",
                     finish_reason="STOP",
                     usage_metadata=usage_meta,
                     model_version=model_alias,
                 )
+                if lc_meta:
+                    err_chunk["guarded_meta"] = lc_meta
+                yield err_chunk
                 return
             elif ev["kind"] == "done":
                 in_t = int(ev.get("in_tokens") or 0)

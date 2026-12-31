@@ -2903,7 +2903,8 @@
           turnId: this.turnId,
           code: code || 'turn_error',
           dispatchPhase: this.promptSubmitted ? 'failed_after_submit' : 'preflight_rejected',
-          error: String(error || 'Unknown error')
+          error: String(error || 'Unknown error'),
+          url: (typeof location !== 'undefined' && location.href) ? String(location.href) : ''
         });
       },
       cancel: function (reason) {
