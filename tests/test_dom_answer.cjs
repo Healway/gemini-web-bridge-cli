@@ -1297,6 +1297,107 @@ function testEmitHealthDismissTakeABreak() {
   assert.doesNotThrow(() => emitHealth(), 'setTimeout error must be swallowed');
 }
 
+async function testThinkingLevelChineseMatchAndPreferredMatchers() {
+  const clicked = [];
+  let menuOpen = false;
+  let subMenuOpen = false;
+  let activeModelText = 'Neon';
+
+  const makeMenuItem = (label) => {
+    const el = makeElement('button');
+    el.attrs['role'] = 'menuitem';
+    el.innerText = label;
+    el.textContent = label;
+    el.childNodes = [{ nodeType: 3, nodeValue: label }];
+    el.cloneNode = () => ({
+      querySelectorAll: () => [],
+      innerText: label,
+      textContent: label,
+      childNodes: [{ nodeType: 3, nodeValue: label }],
+    });
+    el.click = () => {
+      clicked.push(label);
+      if (label === '思考等级') {
+        subMenuOpen = true;
+      } else {
+        const head = label.split(/\s*—\s*/)[0];
+        activeModelText = 'Neon ' + head;
+        menuOpen = false;
+        subMenuOpen = false;
+      }
+    };
+    return el;
+  };
+
+  const pickerBtn = makeElement('button');
+  pickerBtn.attrs['data-test-id'] = 'bard-mode-menu-button';
+  Object.defineProperty(pickerBtn, 'innerText', { get: () => activeModelText });
+  Object.defineProperty(pickerBtn, 'textContent', { get: () => activeModelText });
+  pickerBtn.click = () => { menuOpen = true; subMenuOpen = false; };
+
+  const topItems = [
+    makeMenuItem('日常帮助 — 4 Hydrogen'),
+    makeMenuItem('更深入的分析 — Neon'),
+    makeMenuItem('思考等级'),
+  ];
+  const subItems = [
+    makeMenuItem('自动 — 根据需求调整回答'),
+    makeMenuItem('低 — 快速、高效'),
+    makeMenuItem('中 — 深度适中'),
+    makeMenuItem('高 — 超级详尽'),
+  ];
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: () => Promise.resolve() } },
+    window: { getComputedStyle: (el) => el.style },
+    document: {
+      body: makeElement('body'),
+      querySelector(sel) {
+        if (sel.includes('bard-mode-menu-button')) return pickerBtn;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('bard-mode-menu-button')) return [pickerBtn];
+        if (sel.includes('menuitem') || sel.includes('button')) {
+          if (subMenuOpen) return subItems;
+          if (menuOpen) return topItems;
+        }
+        return [];
+      },
+      dispatchEvent() { return true; },
+    },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    setTimeout,
+    clearTimeout,
+    Date,
+    Promise,
+    __GEMINI_BRIDGE_DISABLE_POLL__: true,
+  };
+  vm.runInNewContext(source, context);
+  const dom = context.GeminiBridgeDOM;
+
+  // Regression: Chinese "低 — 快速、高效" contains "高" in description; "high" MUST pick "高 — 超级详尽"
+  const res = await dom.switchThinkingLevel('high');
+  assert.equal(res.ok, true);
+  assert.equal(res.switched, true);
+  assert.ok(clicked.includes('高 — 超级详尽'), 'high must click 高 — 超级详尽, got: ' + JSON.stringify(clicked));
+  assert.ok(!clicked.includes('低 — 快速、高效'), 'high must never mis-click 低 — 快速、高效');
+  assert.equal(dom.getActiveThinkingLevel(), '高');
+
+  // Preferred matchers
+  assert.equal(dom.modelMatchesPreferred('Neon', 'neon'), true);
+  assert.equal(dom.modelMatchesPreferred('Hydrogen', 'Neon'), false);
+  assert.equal(dom.thinkingMatchesPreferred('', 'high'), false);
+  assert.equal(dom.thinkingMatchesPreferred('高', 'high'), true);
+  assert.equal(dom.thinkingMatchesPreferred('低', 'high'), false);
+}
+
 (async () => {
   await testEarlyCancelBeforeSend();
   await testLateReflowBeforeTurnDone();
@@ -1308,6 +1409,7 @@ function testEmitHealthDismissTakeABreak() {
   await testTaskSubmitAckAcceptsClearedComposer();
   testDismissTakeABreakDialog();
   testEmitHealthDismissTakeABreak();
+  await testThinkingLevelChineseMatchAndPreferredMatchers();
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -1100,6 +1100,58 @@
     return null;
   }
 
+  const THINKING_ALIAS_MAP = {
+    low: ['low', '低'],
+    medium: ['medium', 'med', '中'],
+    high: ['high', '高'],
+    max: ['max', '最高'],
+    minimal: ['minimal', 'min', '极简'],
+    auto: ['auto', '自动']
+  };
+
+  function extractOptionHead(label) {
+    return normText(String(label || '').split(/\s*[—–\-:：]\s*/)[0]).toLowerCase();
+  }
+
+  function normalizeThinkingLevelValue(val) {
+    const raw = extractOptionHead(val);
+    if (!raw) return '';
+    for (const key of Object.keys(THINKING_ALIAS_MAP)) {
+      if (THINKING_ALIAS_MAP[key].indexOf(raw) !== -1) return key;
+    }
+    return raw;
+  }
+
+  function modelMatchesPreferred(currentModel, preferredModel) {
+    const cur = normText(currentModel).toLowerCase();
+    const pref = normText(preferredModel).toLowerCase();
+    if (!pref || pref === 'keep') return true;
+    if (!cur) return false;
+    if (cur === pref) return true;
+    const escaped = pref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (/^[a-z0-9._\-\s]+$/i.test(pref)) {
+      return new RegExp('(^|[^a-z0-9])' + escaped + '($|[^a-z0-9])', 'i').test(cur);
+    }
+    return cur.indexOf(pref) !== -1;
+  }
+
+  function thinkingMatchesPreferred(currentThinking, preferredThinking) {
+    const pref = normalizeThinkingLevelValue(preferredThinking);
+    if (!pref || pref === 'keep') return true;
+    const cur = normalizeThinkingLevelValue(currentThinking);
+    if (!cur) return false;
+    return cur === pref;
+  }
+
+  function matchesThinkingToken(text, alias) {
+    if (!text || !alias) return false;
+    if (/^[a-z0-9]+$/i.test(alias)) {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp('(^|[^a-z0-9])' + escaped + '($|[^a-z0-9])', 'i').test(text);
+    }
+    return text === alias;
+  }
+
   async function switchThinkingLevel(targetLevel) {
     const target = normText(targetLevel);
     const dedicatedBtn = findDedicatedThinkingButton();
@@ -1153,23 +1205,26 @@
       };
     }
 
-    const tl = target.toLowerCase();
-    const aliasMap = {
-      low: ['low', '低'],
-      medium: ['medium', 'med', '中'],
-      high: ['high', '高'],
-      max: ['max', '最高'],
-      minimal: ['minimal', 'min', '极简'],
-      auto: ['auto', '自动']
-    };
-    const aliases = aliasMap[tl] || [tl];
+    const tl = normalizeThinkingLevelValue(target) || target.toLowerCase();
+    const aliases = THINKING_ALIAS_MAP[tl] || [tl];
 
     let best = levelItems.find(function (it) {
       const l = it.label.toLowerCase();
       return aliases.some(function (a) { return l === a; });
     }) || levelItems.find(function (it) {
-      const l = (it.label + ' ' + it.description).toLowerCase();
-      return aliases.some(function (a) { return l.indexOf(a) !== -1; });
+      const head = extractOptionHead(it.label);
+      return aliases.some(function (a) { return head === a; });
+    }) || levelItems.find(function (it) {
+      const head = extractOptionHead(it.label);
+      return aliases.some(function (a) { return matchesThinkingToken(head, a); });
+    }) || levelItems.find(function (it) {
+      const l = it.label.toLowerCase();
+      return aliases.some(function (a) {
+        if (/^[a-z0-9]+$/i.test(a)) {
+          return matchesThinkingToken(l, a);
+        }
+        return l.startsWith(a);
+      });
     });
 
     if (!best) {
@@ -2868,6 +2923,39 @@
       }
       if (turnState.cancelled) return;
 
+      // Auto-select preferred Model & Thinking Level ONLY on a fresh chat landing page (/app), best-effort
+      if (isFreshLanding && existingUserTurns === 0) {
+        const wantModel = normText(payload.preferredModel || '');
+        if (wantModel && wantModel.toLowerCase() !== 'keep' && !modelMatchesPreferred(getActiveModelLabel(), wantModel)) {
+          sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'model_switch_begin', detail: wantModel });
+          try {
+            await switchModel(wantModel);
+          } catch (_e) { /* best-effort */ }
+          if (turnState.cancelled) return;
+          const postModelEd = findEditor();
+          if (postModelEd) {
+            editor = postModelEd;
+            turnState.editor = editor;
+          }
+          sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'model_switch_done', detail: getActiveModelLabel() || wantModel });
+        }
+        const wantThinking = normText(payload.preferredThinkingLevel || '');
+        if (wantThinking && wantThinking.toLowerCase() !== 'keep' && !thinkingMatchesPreferred(getActiveThinkingLevel(), wantThinking)) {
+          sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'thinking_switch_begin', detail: wantThinking });
+          try {
+            await switchThinkingLevel(wantThinking);
+          } catch (_e) { /* best-effort */ }
+          if (turnState.cancelled) return;
+          const postThinkEd = findEditor();
+          if (postThinkEd) {
+            editor = postThinkEd;
+            turnState.editor = editor;
+          }
+          sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'thinking_switch_done', detail: getActiveThinkingLevel() || wantThinking });
+        }
+      }
+      if (turnState.cancelled) return;
+
       // 1) Attach outbound media (if any)
       if (images.length) {
         const attachedOk = await attachImages(editor, images, turnId, turnState);
@@ -3566,8 +3654,12 @@
   root.GeminiBridgeDOM = {
     findEditor: findEditor,
     getActiveModelLabel: getActiveModelLabel,
+    getActiveThinkingLevel: getActiveThinkingLevel,
     listModels: listModels,
     switchModel: switchModel,
+    switchThinkingLevel: switchThinkingLevel,
+    modelMatchesPreferred: modelMatchesPreferred,
+    thinkingMatchesPreferred: thinkingMatchesPreferred,
     extractResponseMarkdown: extractResponseMarkdown,
     extractConversationIdFromUrl: extractConversationIdFromUrl,
     renameConversation: renameConversation,

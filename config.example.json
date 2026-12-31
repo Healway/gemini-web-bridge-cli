@@ -6,6 +6,8 @@
     "language": "zh"
   },
   "gemini_mode": "task",
+  "gemini_model": "",
+  "thinking_level": "",
   "profiles": {
     "root_dir": "",
     "active": "default",
