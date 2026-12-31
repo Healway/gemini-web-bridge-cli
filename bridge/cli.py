@@ -338,14 +338,27 @@ def stream_plain(
     prompt: str,
     *,
     json_output: bool = False,
+    caller: str = "",
+    title: str = "",
+    title_prefix: str = "",
+    ephemeral: bool = False,
 ) -> int:
     """Plain stdout streaming (or structured --json) for non-interactive -p mode."""
     expanded = expand_prompt_mentions(prompt, Path.cwd())
     url = f"{base_url}/v1beta/models/gemini-web:streamGenerateContent?alt=sse"
     headers = {"x-goog-api-key": token, "Content-Type": "application/json"}
-    payload = {"contents": [{"role": "user", "parts": [{"text": expanded.prompt}]}]}
+    payload: Dict[str, Any] = {"contents": [{"role": "user", "parts": [{"text": expanded.prompt}]}]}
+    if title:
+        payload["x_title"] = title
+    if title_prefix:
+        payload["x_title_prefix"] = title_prefix
+    if caller:
+        payload["x_caller"] = caller
+    if ephemeral:
+        payload["x_ephemeral"] = True
     answer_chunks: list[str] = []
     thought_chunks: list[str] = []
+    last_meta: Optional[Dict[str, Any]] = None
     try:
         with client.stream("POST", url, headers=headers, json=payload, timeout=None) as resp:
             if resp.status_code != 200:
@@ -362,6 +375,8 @@ def stream_plain(
                     frame = json.loads(line[6:])
                 except Exception:
                     continue
+                if isinstance(frame.get("guarded_meta"), dict):
+                    last_meta = frame["guarded_meta"]
                 for cand in frame.get("candidates") or []:
                     for part in (cand.get("content") or {}).get("parts") or []:
                         txt = part.get("text")
@@ -396,16 +411,14 @@ def stream_plain(
                 print()
             return 1
         if json_output:
-            print(
-                json.dumps(
-                    {
-                        "ok": True,
-                        "answer": full_answer,
-                        "thoughts": "".join(thought_chunks),
-                    },
-                    ensure_ascii=False,
-                )
-            )
+            out_obj: Dict[str, Any] = {
+                "ok": True,
+                "answer": full_answer,
+                "thoughts": "".join(thought_chunks),
+            }
+            if last_meta:
+                out_obj["meta"] = last_meta
+            print(json.dumps(out_obj, ensure_ascii=False))
         else:
             print()
         return 0
@@ -1861,7 +1874,10 @@ def main() -> int:
         help="Emit structured JSON output in non-interactive -p mode",
     )
     parser.add_argument("--target", "--chat", dest="target", default="", help="Target conversation URL, ID, or title for directed callback")
-    parser.add_argument("--caller", default="", help="Caller tag prepended to callback messages")
+    parser.add_argument("--caller", default="", help="Caller tag used for post-turn title prefix (-p mode) or callback messages (--target mode)")
+    parser.add_argument("--title", default="", help="Explicit conversation title to set after turn completes (-p mode)")
+    parser.add_argument("--title-prefix", dest="title_prefix", default="", help="Conversation title prefix to apply after turn completes (-p mode)")
+    parser.add_argument("--ephemeral", action="store_true", help="Run in a fresh temporary chat and auto-delete it after turn completes (-p mode)")
     parser.add_argument("--caller-prefix", dest="caller_prefix", default="CLI", help="Optional prefix before caller tag (default: CLI; pass empty string for [<caller>])")
     parser.add_argument("--wait-lock", dest="wait_lock", type=float, default=30.0, help="Seconds to wait for anti-collision lock (0 = fail fast with exit 4)")
     parser.add_argument("--restore-chat", dest="restore_chat", action="store_true", help="Restore previous conversation URL after callback finishes")
@@ -1886,7 +1902,17 @@ def main() -> int:
                     restore_chat=args.restore_chat, apply_prefix=args.with_mcp_prefix,
                     json_output=args.json_output,
                 )
-            return stream_plain(client, base_url, token, non_interactive_prompt, json_output=args.json_output)
+            return stream_plain(
+                client,
+                base_url,
+                token,
+                non_interactive_prompt,
+                json_output=args.json_output,
+                caller=args.caller,
+                title=args.title,
+                title_prefix=args.title_prefix,
+                ephemeral=args.ephemeral,
+            )
         return run_tui(client, base_url, token)
 
 

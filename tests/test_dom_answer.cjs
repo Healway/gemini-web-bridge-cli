@@ -311,7 +311,7 @@ async function testConversationLifecycleDom() {
   renameMenuItem.attrs['role'] = 'menuitem';
   renameMenuItem.innerText = 'Rename';
   renameMenuItem.textContent = 'Rename';
-  renameMenuItem.click = () => { menuOpen = false; renameDialogOpen = true; clickedLog.push('menu_rename'); };
+  renameMenuItem.click = () => { menuOpen = false; renameDialogOpen = true; renameInput.isConnected = true; clickedLog.push('menu_rename'); };
 
   const deleteMenuItem = makeElement('button');
   deleteMenuItem.attrs['role'] = 'menuitem';
@@ -331,6 +331,7 @@ async function testConversationLifecycleDom() {
   renameConfirmBtn.click = () => {
     currentTitle = renameInput.value;
     renameDialogOpen = false;
+    renameInput.isConnected = false;
     clickedLog.push('confirm_rename');
   };
   renameDialog.querySelectorAll = (sel) => {
@@ -1398,6 +1399,191 @@ async function testThinkingLevelChineseMatchAndPreferredMatchers() {
   assert.equal(dom.thinkingMatchesPreferred('低', 'high'), false);
 }
 
+async function testRenameConversationDedupAndVerifyRetry() {
+  let menuOpen = false;
+  let renameDialogOpen = false;
+  let currentTitle = '代码审查';
+  let confirmCount = 0;
+  let injectedOverwrite = false;
+
+  const rowLink = makeElement('a');
+  rowLink.attrs['href'] = '/app/renlock123';
+  Object.defineProperty(rowLink, 'innerText', { get: () => currentTitle });
+  Object.defineProperty(rowLink, 'textContent', { get: () => currentTitle });
+  rowLink.querySelectorAll = () => [];
+  rowLink.querySelector = () => null;
+
+  const rowContainer = makeElement('div');
+  rowContainer.attrs['role'] = 'listitem';
+  rowLink.parentElement = rowContainer;
+
+  const moreBtn = makeElement('button');
+  moreBtn.attrs['aria-label'] = 'More options';
+  moreBtn.parentElement = rowContainer;
+  moreBtn.click = () => { menuOpen = true; };
+  moreBtn.dispatchEvent = () => true;
+
+  rowContainer.querySelectorAll = (sel) => {
+    if (sel.includes('a[href*="/app/"]')) return [rowLink];
+    if (sel.includes('button')) return [moreBtn];
+    return [];
+  };
+
+  const renameMenuItem = makeElement('button');
+  renameMenuItem.attrs['role'] = 'menuitem';
+  renameMenuItem.innerText = '重命名';
+  renameMenuItem.textContent = '重命名';
+  renameMenuItem.click = () => {
+    menuOpen = false;
+    renameDialogOpen = true;
+    renameInput.isConnected = true;
+    renameInput.style.display = '';
+  };
+
+  const renameDialog = makeElement('div');
+  renameDialog.attrs['role'] = 'dialog';
+  const renameInput = makeElement('input');
+  renameInput.type = 'text';
+  renameInput.value = currentTitle;
+  renameInput.select = () => {};
+  const renameConfirmBtn = makeElement('button');
+  renameConfirmBtn.innerText = '保存';
+  renameConfirmBtn.textContent = '保存';
+  renameConfirmBtn.click = () => {
+    confirmCount += 1;
+    currentTitle = renameInput.value;
+    renameDialogOpen = false;
+    renameInput.isConnected = false;
+    // Simulate Gemini async native auto-title RPC overwriting the title once after our first rename
+    if (confirmCount === 2 && !injectedOverwrite) {
+      injectedOverwrite = true;
+      setTimeout(() => { currentTitle = '代码审查'; }, 10);
+    }
+  };
+  renameDialog.querySelectorAll = (sel) => {
+    if (sel.includes('input')) return [renameInput];
+    if (sel.includes('button')) return [renameConfirmBtn];
+    return [];
+  };
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: () => Promise.resolve() } },
+    window: { getComputedStyle: (el) => el.style },
+    document: {
+      body: makeElement('body'),
+      querySelectorAll(sel) {
+        if (sel.includes('a[href*="/app/"]')) return [rowLink];
+        if (sel.includes('[role="menuitem"]') || sel.includes('mat-menu-item')) {
+          return menuOpen ? [renameMenuItem] : [];
+        }
+        if (sel.includes('input')) return renameDialogOpen ? [renameInput] : [];
+        if (sel.includes('[role="dialog"]') || sel.includes('mat-dialog-container')) {
+          return renameDialogOpen ? [renameDialog] : [];
+        }
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/renlock123', pathname: '/app/renlock123' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    setTimeout,
+    clearTimeout,
+    Date,
+    Promise,
+    __GEMINI_BRIDGE_DISABLE_POLL__: true,
+  };
+  vm.runInNewContext(source, context);
+  const dom = context.GeminiBridgeDOM;
+
+  // 1) Prefix dedup: native stripped '代码审查' must become '【代码审查】', NOT '【代码审查】 代码审查'
+  const rDedup = await dom.renameConversation({ conversationId: 'renlock123', prefix: '【代码审查】' });
+  assert.equal(rDedup.ok, true);
+  assert.equal(rDedup.title, '【代码审查】');
+  assert.equal(currentTitle, '【代码审查】');
+
+  // 2) Full explicit title + verifyAfterMs retry when async native RPC overwrites title
+  const targetFull = '【代码审查】验证侧栏完整保留括号与主题词';
+  const rRetry = await dom.renameConversation({
+    conversationId: 'renlock123',
+    title: targetFull,
+    verifyAfterMs: 60,
+  });
+  assert.equal(injectedOverwrite, true, 'precondition: async overwrite branch must have triggered');
+  assert.equal(rRetry.ok, true);
+  assert.equal(rRetry.retried, true, 'rename must retry after detecting async title overwrite');
+  assert.equal(currentTitle, targetFull);
+
+  // 3) Prefix dedup with trailing topic: '代码审查 架构评审' -> '【代码审查】 架构评审'
+  currentTitle = '代码审查 架构评审';
+  const rDedupTail = await dom.renameConversation({ conversationId: 'renlock123', prefix: '【代码审查】' });
+  assert.equal(rDedupTail.ok, true);
+  assert.equal(rDedupTail.title, '【代码审查】 架构评审');
+  assert.equal(currentTitle, '【代码审查】 架构评审');
+
+  // 4) Placeholder title falls back to bare prefix instead of '【代码审查】 New chat'
+  currentTitle = 'New chat';
+  const rPlaceholder = await dom.renameConversation({ conversationId: 'renlock123', prefix: '【代码审查】' });
+  assert.equal(rPlaceholder.ok, true);
+  assert.equal(rPlaceholder.title, '【代码审查】');
+  assert.equal(currentTitle, '【代码审查】');
+
+  // 5) Tight bracketed title (no separator after '】') must skip idempotently under same prefix
+  currentTitle = '【代码审查】验证侧栏完整保留括号与主题词';
+  const rTightSkip = await dom.renameConversation({ conversationId: 'renlock123', prefix: '【代码审查】' });
+  assert.equal(rTightSkip.ok, true);
+  assert.equal(rTightSkip.skipped, true, 'tight bracketed prefix must skip without double prefix');
+  assert.equal(rTightSkip.title, '【代码审查】验证侧栏完整保留括号与主题词');
+
+  // 6) Stuck confirm dialog must return ok:false instead of silent ok:true
+  currentTitle = '旧标题';
+  renameConfirmBtn.click = () => { /* intentionally keep dialog open */ };
+  const rStuck = await dom.renameConversation({ conversationId: 'renlock123', title: '【代码审查】卡住测试' });
+  assert.equal(rStuck.ok, false, 'dialog that stays open after confirm must fail');
+
+  // 7) New Gemini sidebar wraps actions-menu-button inside <gem-icon-button> under opacity:0 hover container
+  renameConfirmBtn.click = () => {
+    currentTitle = renameInput.value;
+    renameDialogOpen = false;
+    renameInput.isConnected = false;
+  };
+  const hoverWrap = makeElement('div');
+  hoverWrap.style.opacity = '0';
+  const gemIconWrapper = makeElement('gem-icon-button');
+  gemIconWrapper.attrs['data-test-id'] = 'actions-menu-button';
+  gemIconWrapper.parentElement = hoverWrap;
+  let outerClicked = false;
+  let innerClicked = false;
+  gemIconWrapper.click = () => { outerClicked = true; };
+  const innerMenuBtn = makeElement('button');
+  innerMenuBtn.attrs['aria-label'] = '“旧标题”的更多选项';
+  innerMenuBtn.parentElement = gemIconWrapper;
+  innerMenuBtn.click = () => { innerClicked = true; menuOpen = true; };
+  innerMenuBtn.dispatchEvent = () => true;
+  gemIconWrapper.querySelector = (sel) => (sel === 'button' ? innerMenuBtn : null);
+  gemIconWrapper.querySelectorAll = (sel) => (sel.includes('button') ? [innerMenuBtn] : []);
+  rowContainer.querySelectorAll = (sel) => {
+    if (sel.includes('a[href*="/app/"]')) return [rowLink];
+    if (sel === '[data-test-id="actions-menu-button"] button') return [innerMenuBtn];
+    if (sel.includes('actions-menu-button')) return [gemIconWrapper];
+    if (sel.includes('button')) return [innerMenuBtn];
+    return [];
+  };
+  currentTitle = '旧标题';
+  const rUnwrap = await dom.renameConversation({
+    conversationId: 'renlock123',
+    title: '【代码审查】解包按钮测试',
+  });
+  assert.equal(outerClicked, false, 'must not click outer <gem-icon-button> wrapper');
+  assert.equal(innerClicked, true, 'must unwrap and click inner <button> despite opacity:0 hover container');
+  assert.equal(rUnwrap.ok, true);
+  assert.equal(currentTitle, '【代码审查】解包按钮测试');
+}
+
 (async () => {
   await testEarlyCancelBeforeSend();
   await testLateReflowBeforeTurnDone();
@@ -1410,6 +1596,7 @@ async function testThinkingLevelChineseMatchAndPreferredMatchers() {
   testDismissTakeABreakDialog();
   testEmitHealthDismissTakeABreak();
   await testThinkingLevelChineseMatchAndPreferredMatchers();
+  await testRenameConversationDedupAndVerifyRetry();
 })().catch((err) => {
   console.error(err);
   process.exit(1);

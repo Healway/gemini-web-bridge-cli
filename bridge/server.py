@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
+from urllib.parse import unquote
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -118,6 +119,9 @@ def load_config() -> Dict[str, Any]:
         },
         "media": {"auto_open_image": False, "min_capture_px": 128},
         "stream": {"settle_ms": 1000, "turn_timeout_s": 600},
+        "auto_lock_bracket_title": True,
+        "auto_title_timestamp": False,
+        "auto_fallback_title_prefix": "",
         "context_guard": {
             "soft_warn_turns": 30,
             "soft_warn_tokens": 120000,
@@ -203,6 +207,23 @@ class BridgeState:
         self.shutdown_requested: bool = False
         self.uvicorn_server: Any = None
         self.shutdown_callback: Any = None
+        # conv_id -> (kind: "title" | "prefix", base_key: str, final_label: str)
+        self.stamped_conv_ids: Dict[str, Tuple[str, str, str]] = {}
+
+    def remember_stamped_conv(
+        self,
+        conv_id: str,
+        kind: str,
+        base_key: str,
+        final_label: str,
+        max_entries: int = 500,
+    ) -> None:
+        if not conv_id:
+            return
+        self.stamped_conv_ids.pop(conv_id, None)
+        self.stamped_conv_ids[conv_id] = (kind, base_key, final_label)
+        while len(self.stamped_conv_ids) > max_entries:
+            self.stamped_conv_ids.pop(next(iter(self.stamped_conv_ids)))
 
     def active_profile_id(self) -> str:
         return str((self.config.get("profiles") or {}).get("active") or "default")
@@ -971,13 +992,22 @@ async def perform_handoff(ext: ExtensionConnection) -> Tuple[bool, str, str]:
     handoff_file.write_text(handoff_doc, encoding="utf-8")
 
     # Open a fresh chat to clear DOM bloat & reset context counters
+    new_chat_ok = False
     try:
-        await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=20.0)
+        opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=20.0)
+        if opened.get("type") == "NEW_CHAT_DONE" and opened.get("ok"):
+            new_chat_ok = True
+            if opened.get("url"):
+                ext.url = str(opened["url"])
+            else:
+                ext.url = "https://gemini.google.com/app"
+        else:
+            logger.warning("NEW_CHAT after handoff did not confirm success: %s", opened)
     except Exception as exc:
         logger.warning("NEW_CHAT after handoff returned warning: %s", exc)
 
     state.session.reset()
-    state.session.pending_handoff_brief = final_summary
+    state.session.pending_handoff_brief = final_summary if new_chat_ok else ""
     state.session.last_handoff_path = str(handoff_file.resolve())
     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
     return True, final_summary, str(handoff_file.resolve())
@@ -1188,28 +1218,185 @@ def _sanitize_title_text(raw: str, max_len: int = 48) -> str:
     return cleaned[:max_len].strip()
 
 
+def _is_enabled_flag(val: Any, default: bool = True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in {"1", "true", "yes", "on"}:
+            return True
+        if low in {"0", "false", "no", "off"}:
+            return False
+    return default
+
+
+_ASCII_BRACKET_STOPWORDS = frozenset({
+    "error", "warn", "warning", "info", "debug", "trace", "fatal",
+    "todo", "fixme", "note", "ok", "fail", "failed", "context",
+    "system", "stdin", "stdout", "stderr", "attachment", "image",
+    "file", "done", "wip", "draft", "test", "user", "assistant",
+    "prompt", "output", "input", "log", "logs", "http", "https",
+    "json", "xml", "yaml", "bug", "fix", "feat", "feature", "docs", "doc",
+    "refactor", "chore", "perf", "ci", "build", "style", "revert", "hotfix",
+    "patch", "alert", "notice", "tip", "hint", "summary", "update", "breaking",
+    "get", "post", "put", "delete", "head", "options", "trace", "connect",
+    "readme", "usage", "example", "examples", "ref", "refs", "reference",
+    "references", "source", "link", "url", "api", "cmd", "exec", "run",
+    "stdout", "stderr", "ok", "fail", "failed", "pass", "passed", "skip", "skipped",
+})
+_ASCII_CALLER_TAG_RE = re.compile(r"^[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff·_-]{1,31}$")
+_TITLE_TS_RE = re.compile(r"(?:^|[·\-_\s])\d{4}-\d{4}(?:$|[·\-_\s])")
+_TITLE_TS_STRIP_RE = re.compile(r"(?:[·\-_\s]+\d{4}-\d{4}(?=$|[·\-_\s])|^\d{4}-\d{4}[·\-_\s]+|^\d{4}-\d{4}$)")
+_LEADING_BRACKET_TAG_RE = re.compile(
+    r"^(?:(【[^】\r\n]{1,64}】)|(［[^］\r\n]{1,64}］)|(\[[^\]\r\n]{1,64}\]))(.*)$"
+)
+
+
+def _format_title_timestamp(now: Optional[datetime] = None) -> str:
+    return (now if now is not None else datetime.now()).strftime("%m%d-%H%M")
+
+
+def _is_bracketed_tag(text: str) -> bool:
+    return any(text.startswith(a) and text.endswith(b) for a, b in (("[", "]"), ("【", "】"), ("［", "］")))
+
+
+def _title_dedup_base(label: str) -> str:
+    """Normalize a title or prefix by stripping MMDD-HHMM timestamps from its leading tag."""
+    cleaned = _sanitize_title_text(label, max_len=120)
+    if not cleaned:
+        return ""
+    m = _LEADING_BRACKET_TAG_RE.match(cleaned)
+    if m:
+        raw_tag = m.group(1) or m.group(2) or m.group(3) or ""
+        rest = (m.group(4) or "").strip()
+        open_b, close_b = raw_tag[0], raw_tag[-1]
+        inner = raw_tag[1:-1].strip()
+        base_inner = _TITLE_TS_STRIP_RE.sub("", inner).strip("·-_ ")
+        base_tag = f"{open_b}{base_inner}{close_b}"
+        if rest:
+            sep = " " if close_b == "]" else ""
+            return f"{base_tag}{sep}{rest}"
+        return base_tag
+    return _TITLE_TS_STRIP_RE.sub("", cleaned).strip("·-_ ")
+
+
 def _format_title_prefix(title_prefix: str = "", caller: str = "") -> str:
     pref = _sanitize_title_text(title_prefix, max_len=48)
     if pref:
         return pref
-    cal = _sanitize_title_text(caller, max_len=40)
+    cal = _sanitize_title_text(caller, max_len=48)
     if not cal:
         return ""
-    if cal.startswith("[") and cal.endswith("]"):
+    if _is_bracketed_tag(cal):
         return cal[:48]
-    return f"[CLI-{cal}]"[:48]
+    max_cal = max(1, 48 - len("[CLI-") - 1)
+    return f"[CLI-{cal[:max_cal]}]"
 
+
+def _format_fallback_prefix(raw: str) -> str:
+    cleaned = _sanitize_title_text(raw, max_len=48)
+    if not cleaned:
+        return ""
+    return cleaned[:48] if _is_bracketed_tag(cleaned) else f"[{cleaned[:46]}]"
+
+
+def _inject_timestamp_into_tag(tag: str, ts: str, *, max_len: int = 48) -> Tuple[str, bool]:
+    cleaned = _sanitize_title_text(tag, max_len=max_len)
+    if not cleaned or not ts:
+        return cleaned, False
+    for open_b, close_b in (("[", "]"), ("【", "】"), ("［", "］")):
+        if cleaned.startswith(open_b) and cleaned.endswith(close_b):
+            inner = cleaned[1:-1].strip()
+            if not inner or _TITLE_TS_RE.search(inner):
+                return cleaned, False
+            max_inner = max(1, max_len - 2 - 1 - len(ts))
+            return f"{open_b}{inner[:max_inner]}·{ts}{close_b}", True
+    if _TITLE_TS_RE.search(cleaned):
+        return cleaned, False
+    max_base = max(1, max_len - 1 - len(ts))
+    return f"{cleaned[:max_base]}·{ts}", True
+
+
+def _ensure_explicit_title_timestamp(title: str, ts: str) -> Tuple[str, bool]:
+    cleaned = _sanitize_title_text(title, max_len=120)
+    if not cleaned or not ts:
+        return cleaned, False
+    m = _LEADING_BRACKET_TAG_RE.match(cleaned)
+    if not m:
+        return cleaned, False
+    raw_tag = m.group(1) or m.group(2) or m.group(3) or ""
+    rest = m.group(4) or ""
+    new_tag, injected = _inject_timestamp_into_tag(raw_tag, ts, max_len=120)
+    if not injected:
+        return cleaned, False
+    tail = rest.strip()
+    if tail:
+        sep = " " if new_tag.endswith("]") else ""
+        budget = max(0, 120 - len(new_tag) - len(sep))
+        tail_clean = _sanitize_title_text(tail, max_len=budget)
+        return _sanitize_title_text(f"{new_tag}{sep}{tail_clean}", max_len=120), True
+    return new_tag, True
+
+
+def _extract_auto_bracket_title(prompt_text: str) -> Tuple[str, str]:
+    stripped = str(prompt_text or "").lstrip()
+    if not stripped:
+        return "", ""
+    first_line = stripped.splitlines()[0].strip()
+    m = re.match(r"^(?:(【[^】\r\n]{1,32}】)|(［[^］\r\n]{1,32}］)|(\[[^\]\r\n]{1,32}\]))(.*)$", first_line)
+    if not m:
+        return "", ""
+    raw_tag = m.group(1) or m.group(2) or m.group(3) or ""
+    raw_rest = m.group(4) or ""
+    if m.group(2) or m.group(3):
+        inner = raw_tag[1:-1].strip()
+        if not inner or any(ch.isspace() for ch in inner):
+            return "", ""
+        if inner.lower() in _ASCII_BRACKET_STOPWORDS:
+            return "", ""
+        if not _ASCII_CALLER_TAG_RE.match(inner):
+            return "", ""
+        if (
+            raw_rest.startswith("(")
+            or raw_rest.startswith("[")
+            or raw_rest.startswith("［")
+            or raw_rest.lstrip().startswith("(")
+            or re.match(r"^:\s*https?://", raw_rest, re.IGNORECASE)
+        ):
+            return "", ""
+    tag = _sanitize_title_text(raw_tag, max_len=48)
+    if not tag:
+        return "", ""
+    rest = raw_rest.strip()
+    if not rest or rest.startswith("：") or rest.startswith(":"):
+        return "", tag
+    head_part = re.split(r"：|:\s+|[。；]|\s+---\s+", rest, maxsplit=1)[0]
+    sep = " " if tag.endswith("]") else ""
+    topic_budget = max(0, 120 - len(tag) - len(sep))
+    topic = _sanitize_title_text(head_part, max_len=topic_budget).rstrip("：:;；,，。-—– ")
+    if topic:
+        return _sanitize_title_text(f"{tag}{sep}{topic}", max_len=120), ""
+    return "", tag
 
 def _parse_conversation_lifecycle_options(
     body: Dict[str, Any],
     headers: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Parse optional conversation naming/ephemeral controls without forcing guarded MCP mode."""
+    raw_title: Any = None
     raw_prefix: Any = None
     raw_caller: Any = None
     raw_ephemeral: Any = None
 
     if isinstance(body, dict):
+        if "x_title" in body and body["x_title"] is not None:
+            if not isinstance(body["x_title"], str):
+                raise HTTPException(status_code=400, detail="Field 'x_title' must be a string.")
+            raw_title = body["x_title"]
         if "x_title_prefix" in body and body["x_title_prefix"] is not None:
             if not isinstance(body["x_title_prefix"], str):
                 raise HTTPException(status_code=400, detail="Field 'x_title_prefix' must be a string.")
@@ -1235,14 +1422,18 @@ def _parse_conversation_lifecycle_options(
                         return hv
             return None
 
+        if raw_title is None:
+            hdr_title = _hdr("x-bridge-title")
+            if hdr_title:
+                raw_title = unquote(str(hdr_title))
         if raw_prefix is None:
             hdr_pref = _hdr("x-bridge-title-prefix")
             if hdr_pref:
-                raw_prefix = str(hdr_pref)
+                raw_prefix = unquote(str(hdr_pref))
         if raw_caller is None:
             hdr_caller = _hdr("x-bridge-caller")
             if hdr_caller:
-                raw_caller = str(hdr_caller)
+                raw_caller = unquote(str(hdr_caller))
         if raw_ephemeral is None:
             hdr_eph = _hdr("x-bridge-ephemeral")
             if hdr_eph is not None and str(hdr_eph).strip() != "":
@@ -1259,8 +1450,10 @@ def _parse_conversation_lifecycle_options(
 
     ephemeral = bool(raw_ephemeral) if raw_ephemeral is not None else False
     caller_clean = _sanitize_title_text(raw_caller or "", max_len=40)
+    title_clean = "" if ephemeral else _sanitize_title_text(raw_title or "", max_len=120)
     title_prefix = "" if ephemeral else _format_title_prefix(raw_prefix or "", caller_clean)
     return {
+        "title": title_clean,
         "title_prefix": title_prefix,
         "caller": caller_clean,
         "ephemeral": ephemeral,
@@ -1276,13 +1469,19 @@ async def _apply_post_turn_lifecycle(
     post_conv_url: str,
     target_tab_id: Optional[int] = None,
     turn_done_tab_id: Optional[int] = None,
+    started_fresh_chat: bool = False,
+    auto_prompt_text: str = "",
 ) -> Dict[str, Any]:
     """Best-effort post-turn rename or ephemeral delete; never fails a completed turn."""
     meta: Dict[str, Any] = {}
-    if not lifecycle_options:
+    auto_enabled = _is_enabled_flag(state.config.get("auto_lock_bracket_title", True), default=True)
+    auto_ts_enabled = _is_enabled_flag(state.config.get("auto_title_timestamp", False), default=False)
+    fallback_prefix = _format_fallback_prefix(str(state.config.get("auto_fallback_title_prefix") or ""))
+    if not lifecycle_options and not (started_fresh_chat and (auto_enabled or fallback_prefix)):
         return meta
-    ephemeral = bool(lifecycle_options.get("ephemeral"))
-    title_prefix = str(lifecycle_options.get("title_prefix") or "")
+    ephemeral = bool((lifecycle_options or {}).get("ephemeral"))
+    explicit_title = str((lifecycle_options or {}).get("title") or "")
+    title_prefix = str((lifecycle_options or {}).get("title_prefix") or "")
 
     if ephemeral:
         # Ephemeral MUST only trust the fresh URL reported by TURN_DONE (never stale ext.url),
@@ -1320,6 +1519,7 @@ async def _apply_post_turn_lifecycle(
             deleted_ok = bool(del_resp.get("type") == "CONVERSATION_DELETED" and del_resp.get("ok") and not tab_mismatch)
             meta["ephemeral_deleted"] = deleted_ok
             if deleted_ok:
+                state.stamped_conv_ids.pop(post_conv_id, None)
                 state.session.reset()
                 state.session.pending_handoff_brief = ""
                 ext.url = str(del_resp.get("url") or "https://gemini.google.com/app")
@@ -1334,35 +1534,95 @@ async def _apply_post_turn_lifecycle(
             logger.warning("Ephemeral delete exception for %s: %s", post_conv_id, exc)
         return meta
 
-    if title_prefix:
-        rename_conv_id = _extract_conv_id(post_conv_url or ext.url)
+    post_conv_id = _extract_conv_id(post_conv_url)
+    auto_triggered = False
+    if not explicit_title and not title_prefix and started_fresh_chat:
+        if post_conv_id and post_conv_id != pre_turn_conv_id:
+            if auto_enabled:
+                auto_title, auto_prefix = _extract_auto_bracket_title(auto_prompt_text)
+                if auto_title:
+                    explicit_title = auto_title
+                    auto_triggered = True
+                elif auto_prefix:
+                    title_prefix = auto_prefix
+                    auto_triggered = True
+            if not explicit_title and not title_prefix and fallback_prefix:
+                title_prefix = fallback_prefix
+                auto_triggered = True
+
+    if explicit_title or title_prefix:
+        rename_conv_id = post_conv_id if auto_triggered else _extract_conv_id(post_conv_url or ext.url)
+        rename_kind = "title" if explicit_title else "prefix"
+        dedup_base = _title_dedup_base(explicit_title or title_prefix)
+        if auto_ts_enabled:
+            ts = _format_title_timestamp()
+            if explicit_title:
+                explicit_title, _ = _ensure_explicit_title_timestamp(explicit_title, ts)
+            elif title_prefix:
+                title_prefix, _ = _inject_timestamp_into_tag(title_prefix, ts)
+
+        stored_entry = state.stamped_conv_ids.get(rename_conv_id) if rename_conv_id else None
+        if (
+            stored_entry is not None
+            and stored_entry[0] == rename_kind
+            and stored_entry[1] == dedup_base
+        ):
+            stored_label = stored_entry[2]
+            if explicit_title:
+                meta["title_locked"] = stored_label
+                meta["title_locked_effective"] = stored_label
+                meta["title_locked_applied"] = False
+                meta["title_locked_skipped"] = True
+            else:
+                meta["title_prefix"] = stored_label
+                meta["title_prefix_effective"] = stored_label
+                meta["title_prefix_applied"] = False
+                meta["title_prefix_skipped"] = True
+            return meta
+
+        label = explicit_title or title_prefix
         try:
             ren_payload: Dict[str, Any] = {
                 "type": "RENAME_CONVERSATION",
-                "prefix": title_prefix,
                 "conversationId": rename_conv_id,
+                "settleTitleMs": 1800,
+                "verifyAfterMs": 700,
             }
+            if explicit_title:
+                ren_payload["title"] = explicit_title
+            else:
+                ren_payload["prefix"] = title_prefix
             if isinstance(target_tab_id, int) and target_tab_id > 0:
                 ren_payload["targetTabId"] = target_tab_id
             ren_resp = await state.send_ext_request(
                 ext,
                 ren_payload,
-                timeout_s=12.0,
+                timeout_s=28.0,
             )
             renamed_ok = bool(ren_resp.get("type") == "CONVERSATION_RENAMED" and ren_resp.get("ok"))
-            meta["title_prefix"] = title_prefix
-            meta["title_prefix_applied"] = renamed_ok
+            if renamed_ok and rename_conv_id:
+                state.remember_stamped_conv(rename_conv_id, rename_kind, dedup_base, label)
+            if explicit_title:
+                meta["title_locked"] = explicit_title
+                meta["title_locked_applied"] = renamed_ok
+            else:
+                meta["title_prefix"] = title_prefix
+                meta["title_prefix_applied"] = renamed_ok
             if ren_resp.get("title"):
                 meta["conversation_title"] = str(ren_resp["title"])
             if not renamed_ok:
                 err = str(ren_resp.get("error") or "Rename conversation failed.")
                 meta["rename_error"] = err
-                logger.warning("Auto-rename (%s) failed: %s", title_prefix, err)
+                logger.warning("Auto-rename (%s) failed: %s", label, err)
         except Exception as exc:
-            meta["title_prefix"] = title_prefix
-            meta["title_prefix_applied"] = False
+            if explicit_title:
+                meta["title_locked"] = explicit_title
+                meta["title_locked_applied"] = False
+            else:
+                meta["title_prefix"] = title_prefix
+                meta["title_prefix_applied"] = False
             meta["rename_error"] = str(exc)
-            logger.warning("Auto-rename (%s) exception: %s", title_prefix, exc)
+            logger.warning("Auto-rename (%s) exception: %s", label, exc)
     return meta
 
 
@@ -1586,6 +1846,8 @@ async def stream_turn_chunks(
                         post_conv_url=str(ev.get("turn_done_url") or ""),
                         target_tab_id=pinned_tab_id,
                         turn_done_tab_id=ev.get("turn_done_tab_id"),
+                        started_fresh_chat=(not pre_turn_conv_id or ephemeral_started_fresh),
+                        auto_prompt_text=parsed.text,
                     )
                     if lc_meta:
                         chunk_done["guarded_meta"].update(lc_meta)
@@ -1886,6 +2148,8 @@ async def stream_turn_chunks(
         ephemeral_req = bool((lifecycle_options or {}).get("ephemeral"))
         ephemeral_started_fresh = False
         pre_turn_conv_id = _extract_conv_id(ext.url)
+        started_fresh_chat = not pre_turn_conv_id
+        raw_user_turn_text = parsed.text
         pinned_tab_id: Optional[int] = None
 
         # 4) /new or /new <prompt>
@@ -1902,6 +2166,7 @@ async def stream_turn_chunks(
             state.session.reset()
             state.session.pending_handoff_brief = ""
             ephemeral_started_fresh = True
+            started_fresh_chat = True
             if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
                 pinned_tab_id = int(opened["tabId"])
             if opened.get("url"):
@@ -1911,6 +2176,7 @@ async def stream_turn_chunks(
                 yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
                 return
             # Fall through to send the remaining prompt
+            raw_user_turn_text = directive.arg
             prompt_to_send = directive.arg
             apply_prefix = _should_apply_prefix(None)
         # 5) /handoff or /handoff <next_prompt>
@@ -1920,6 +2186,7 @@ async def stream_turn_chunks(
             if not ok:
                 yield build_gemini_chunk(f"**Handoff failed:** {summary_or_err}", finish_reason="STOP", model_version=model_alias)
                 return
+            started_fresh_chat = not _extract_conv_id(ext.url)
             file_link = f"file:///{Path(handoff_path).as_posix()}"
             if not directive.arg and not parsed.images:
                 msg = (
@@ -1938,14 +2205,17 @@ async def stream_turn_chunks(
             )
             brief = state.session.pending_handoff_brief
             state.session.pending_handoff_brief = ""
+            raw_user_turn_text = directive.arg
             prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{directive.arg}"
             apply_prefix = _should_apply_prefix(None)
         else:
             # Normal turn or /raw, /web, /mcp
             if directive.command == "raw":
+                raw_user_turn_text = directive.arg
                 prompt_to_send = directive.arg
                 apply_prefix = False
             elif directive.command == "web":
+                raw_user_turn_text = directive.arg
                 prompt_to_send = (
                     "Use native Google Search to find accurate, up-to-date information and include clickable "
                     "Markdown citation links for your sources.\n\n"
@@ -1953,9 +2223,11 @@ async def stream_turn_chunks(
                 )
                 apply_prefix = False
             elif directive.command == "mcp":
+                raw_user_turn_text = directive.arg
                 prompt_to_send = directive.arg
                 apply_prefix = True
             else:
+                raw_user_turn_text = parsed.text
                 prompt_to_send = parsed.text
                 apply_prefix = _should_apply_prefix(None)
 
@@ -1973,6 +2245,7 @@ async def stream_turn_chunks(
                 state.session.reset()
                 state.session.pending_handoff_brief = ""
                 ephemeral_started_fresh = True
+                started_fresh_chat = True
                 if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
                     pinned_tab_id = int(opened["tabId"])
                 if opened.get("url"):
@@ -1995,6 +2268,7 @@ async def stream_turn_chunks(
                 )
                 ok, _, h_path = await perform_handoff(ext)
                 if ok:
+                    started_fresh_chat = not _extract_conv_id(ext.url)
                     h_link = f"file:///{Path(h_path).as_posix()}"
                     yield build_gemini_chunk(
                         f"> [Auto-Handoff complete: saved [{Path(h_path).name}]({h_link}), opened fresh chat & reset counters to 0. Continuing your request...]\n\n",
@@ -2061,7 +2335,7 @@ async def stream_turn_chunks(
                     "candidatesTokenCount": out_t,
                     "totalTokenCount": in_t + out_t,
                 }
-                await _apply_post_turn_lifecycle(
+                lc_meta = await _apply_post_turn_lifecycle(
                     ext,
                     lifecycle_options=lifecycle_options,
                     ephemeral_started_fresh=ephemeral_started_fresh,
@@ -2069,14 +2343,19 @@ async def stream_turn_chunks(
                     post_conv_url=str(ev.get("turn_done_url") or ""),
                     target_tab_id=pinned_tab_id,
                     turn_done_tab_id=ev.get("turn_done_tab_id"),
+                    started_fresh_chat=started_fresh_chat,
+                    auto_prompt_text=raw_user_turn_text,
                 )
                 footer = context_guard_footer()
-                yield build_gemini_chunk(
+                final_chunk = build_gemini_chunk(
                     footer,
                     finish_reason="STOP",
                     usage_metadata=usage_meta,
                     model_version=model_alias,
                 )
+                if lc_meta:
+                    final_chunk["guarded_meta"] = lc_meta
+                yield final_chunk
                 return
 
 
@@ -2290,10 +2569,11 @@ async def handle_gemini_model_action(model_action: str, request: Request):
         return JSONResponse({"totalTokens": estimate_tokens(parsed.text) + len(parsed.images) * 258})
 
     if action == "streamGenerateContent":
+        lifecycle_options = _parse_conversation_lifecycle_options(body, request.headers)
         alt = (request.query_params.get("alt") or "").lower()
         if alt == "sse":
             async def sse_gen() -> AsyncGenerator[str, None]:
-                async for chunk in stream_turn_chunks(body, model_name):
+                async for chunk in stream_turn_chunks(body, model_name, lifecycle_options=lifecycle_options):
                     yield format_sse_frame(chunk)
 
             return StreamingResponse(
@@ -2306,7 +2586,7 @@ async def handle_gemini_model_action(model_action: str, request: Request):
             async def json_arr_gen() -> AsyncGenerator[str, None]:
                 yield "["
                 first = True
-                async for chunk in stream_turn_chunks(body, model_name):
+                async for chunk in stream_turn_chunks(body, model_name, lifecycle_options=lifecycle_options):
                     if not first:
                         yield ",\n"
                     first = False
@@ -2316,9 +2596,10 @@ async def handle_gemini_model_action(model_action: str, request: Request):
             return StreamingResponse(json_arr_gen(), media_type="application/json")
 
     if action == "generateContent":
+        lifecycle_options = _parse_conversation_lifecycle_options(body, request.headers)
         texts: List[str] = []
         last_usage: Optional[Dict[str, int]] = None
-        async for chunk in stream_turn_chunks(body, model_name):
+        async for chunk in stream_turn_chunks(body, model_name, lifecycle_options=lifecycle_options):
             cands = chunk.get("candidates") or []
             if cands:
                 parts = (cands[0].get("content") or {}).get("parts") or []

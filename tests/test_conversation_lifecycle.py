@@ -21,6 +21,7 @@ def _reset_bridge_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     srv.state.session.reset()
     srv.state.session.pending_handoff_brief = ""
     srv.state.extensions.clear()
+    srv.state.stamped_conv_ids.clear()
 
 
 def test_format_title_prefix_and_extract_conv_id() -> None:
@@ -506,6 +507,7 @@ def test_ephemeral_tab_pinning_and_stale_url_or_same_id_safety_guards(
                     {
                         "type": "TURN_DONE",
                         "turnId": c_send2["turnId"],
+                        "tabId": 43,
                         "finalText": "Still old chat",
                         "url": "https://gemini.google.com/app/keepme888",
                     }
@@ -640,3 +642,499 @@ def test_ephemeral_tab_pinning_and_stale_url_or_same_id_safety_guards(
                 "NEW_CHAT",
                 "SEND_PROMPT",
             ]
+
+
+def test_format_title_prefix_and_extract_auto_bracket_title() -> None:
+    assert srv._format_title_prefix("", "【代码审查】") == "【代码审查】"
+    assert srv._format_title_prefix("", "[CLI-DSH]") == "[CLI-DSH]"
+    assert srv._format_title_prefix("", "DSH") == "[CLI-DSH]"
+
+    assert srv._extract_auto_bracket_title(
+        "【代码审查】验证默认模型与高思考配置：请用一句话回复收到"
+    ) == ("【代码审查】验证默认模型与高思考配置", "")
+
+    # Half-width colon without following whitespace (e.g. IP:port) must NOT split the topic
+    assert srv._extract_auto_bracket_title(
+        "【系统核查】127.0.0.1:18765 端口连通性核查：请检查状态"
+    ) == ("【系统核查】127.0.0.1:18765 端口连通性核查", "")
+
+    # Multi-line piped stdin keeps only first-line topic
+    assert srv._extract_auto_bracket_title(
+        "【CLI任务】审查当前Diff的边界问题\n\n---\n[Piped Stdin]\ndiff --git a/x b/x"
+    ) == ("【CLI任务】审查当前Diff的边界问题", "")
+
+    # Tag followed immediately by colon or end-of-line falls back to prefix mode
+    assert srv._extract_auto_bracket_title("【代码审查】：无主题直接进正文") == ("", "【代码审查】")
+    assert srv._extract_auto_bracket_title("【代码审查】") == ("", "【代码审查】")
+
+    # Plain prompts and English bracket headers must not trigger auto-lock
+    assert srv._extract_auto_bracket_title("普通提问内容") == ("", "")
+    assert srv._extract_auto_bracket_title("[System Context]\nhello") == ("", "")
+
+    # Internal question mark stays inside topic; over-long caller bracket is not stripped before check
+    assert srv._extract_auto_bracket_title("【核查】为什么失败？原因分析：请排查") == (
+        "【核查】为什么失败？原因分析",
+        "",
+    )
+    assert srv._is_enabled_flag("false") is False
+    assert srv._is_enabled_flag(0) is False
+    assert srv._is_enabled_flag("true") is True
+
+
+def test_parse_lifecycle_options_x_title_and_percent_decoded_headers() -> None:
+    from urllib.parse import quote
+
+    opts = srv._parse_conversation_lifecycle_options(
+        {"x_title": "【代码审查】自定义完整标题"},
+        headers={},
+    )
+    assert opts["title"] == "【代码审查】自定义完整标题"
+    assert opts["ephemeral"] is False
+
+    hdr_opts = srv._parse_conversation_lifecycle_options(
+        {},
+        headers={"X-Bridge-Title": quote("【代码审查】测试")},
+    )
+    assert hdr_opts["title"] == "【代码审查】测试"
+
+    eph_opts = srv._parse_conversation_lifecycle_options(
+        {"x_title": "【代码审查】临时会话", "x_ephemeral": True},
+        headers={},
+    )
+    assert eph_opts["title"] == ""
+    assert eph_opts["title_prefix"] == ""
+    assert eph_opts["ephemeral"] is True
+
+    with pytest.raises(HTTPException) as exc:
+        srv._parse_conversation_lifecycle_options({"x_title": 123})
+    assert exc.value.status_code == 400
+
+
+def test_gemini_sse_auto_locks_bracket_title_only_on_fresh_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reset_bridge_state(tmp_path, monkeypatch)
+    token = srv.state.token
+    headers = {"x-goog-api-key": token}
+    rename_cmds: List[Dict[str, Any]] = []
+
+    with TestClient(srv.app) as client:
+        with client.websocket_connect(f"/ws/extension?token={token}&profileId=default") as ws:
+            ws.send_json(
+                {
+                    "type": "HELLO",
+                    "version": "1.3.14-bridge",
+                    "clientId": "mock_sse_title",
+                    "profileId": "default",
+                    "tabId": 77,
+                    "url": "https://gemini.google.com/app",
+                    "activeModel": "Neon",
+                    "editorReady": True,
+                }
+            )
+            assert client.get("/api/health").json()["extension_connected"] is True
+
+            def responder() -> None:
+                # Turn 1: fresh /app -> /app/freshconv111 => MUST send RENAME_CONVERSATION with full locked title
+                c1 = ws.receive_json()
+                assert c1["type"] == "SEND_PROMPT"
+                ws.send_json(
+                    {
+                        "type": "TURN_DONE",
+                        "turnId": c1["turnId"],
+                        "finalText": "收到",
+                        "url": "https://gemini.google.com/app/freshconv111",
+                    }
+                )
+                r1 = ws.receive_json()
+                rename_cmds.append(r1)
+                assert r1["type"] == "RENAME_CONVERSATION"
+                assert r1["title"] == "【代码审查】验证默认模型与高思考配置"
+                assert r1["conversationId"] == "freshconv111"
+                assert r1["settleTitleMs"] > 0
+                assert r1["verifyAfterMs"] > 0
+                ws.send_json(
+                    {
+                        "type": "CONVERSATION_RENAMED",
+                        "requestId": r1["requestId"],
+                        "ok": True,
+                        "title": r1["title"],
+                    }
+                )
+
+                # Turn 2: already on /app/freshconv111 => MUST NOT auto-rename again
+                c2 = ws.receive_json()
+                assert c2["type"] == "SEND_PROMPT"
+                ws.send_json(
+                    {
+                        "type": "TURN_DONE",
+                        "turnId": c2["turnId"],
+                        "finalText": "第二轮回复",
+                        "url": "https://gemini.google.com/app/freshconv111",
+                    }
+                )
+
+                # Turn 3: explicit x_title on existing chat MUST rename
+                c3 = ws.receive_json()
+                assert c3["type"] == "SEND_PROMPT"
+                ws.send_json(
+                    {
+                        "type": "TURN_DONE",
+                        "turnId": c3["turnId"],
+                        "finalText": "第三轮回复",
+                        "url": "https://gemini.google.com/app/freshconv111",
+                    }
+                )
+                r3 = ws.receive_json()
+                rename_cmds.append(r3)
+                assert r3["type"] == "RENAME_CONVERSATION"
+                assert r3["title"] == "【代码审查】手动覆盖标题"
+                ws.send_json(
+                    {
+                        "type": "CONVERSATION_RENAMED",
+                        "requestId": r3["requestId"],
+                        "ok": True,
+                        "title": r3["title"],
+                    }
+                )
+
+            t = threading.Thread(target=responder, daemon=True)
+            t.start()
+
+            resp1 = client.post(
+                "/v1beta/models/gemini-web:streamGenerateContent?alt=sse",
+                headers=headers,
+                json={
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {"text": "/raw 【代码审查】验证默认模型与高思考配置：请简短回复"}
+                            ],
+                        }
+                    ]
+                },
+            )
+            assert resp1.status_code == 200
+            assert "收到" in resp1.text
+
+            resp2 = client.post(
+                "/v1beta/models/gemini-web:streamGenerateContent?alt=sse",
+                headers=headers,
+                json={
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [{"text": "/raw 【代码审查】第二轮追问：不该重命名"}],
+                        }
+                    ]
+                },
+            )
+            assert resp2.status_code == 200
+            assert "第二轮回复" in resp2.text
+
+            resp3 = client.post(
+                "/v1beta/models/gemini-web:streamGenerateContent?alt=sse",
+                headers=headers,
+                json={
+                    "x_title": "【代码审查】手动覆盖标题",
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [{"text": "请回复"}],
+                        }
+                    ],
+                },
+            )
+            assert resp3.status_code == 200
+            assert "第三轮回复" in resp3.text
+
+            t.join(timeout=5)
+            assert not t.is_alive()
+            assert len(rename_cmds) == 2
+
+
+def test_cli_stream_plain_forwards_lifecycle_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bridge import cli
+
+    captured: Dict[str, Any] = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def iter_lines(self):
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}'
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"guarded_meta":{"title_locked":"【代码审查】标题透传测试","title_locked_applied":true}}'
+
+    class FakeClient:
+        def stream(self, method: str, url: str, headers=None, json=None, timeout=None):
+            captured["method"] = method
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return FakeResponse()
+
+    rc = cli.stream_plain(
+        FakeClient(),  # type: ignore[arg-type]
+        "http://127.0.0.1:18765",
+        "tok",
+        "/raw 【代码审查】标题透传测试：ok",
+        json_output=True,
+        caller="【代码审查】",
+        title="【代码审查】标题透传测试",
+        title_prefix="【代码审查】",
+        ephemeral=False,
+    )
+    assert rc == 0
+    assert captured["json"]["x_title"] == "【代码审查】标题透传测试"
+    assert captured["json"]["x_title_prefix"] == "【代码审查】"
+    assert captured["json"]["x_caller"] == "【代码审查】"
+    assert "x_ephemeral" not in captured["json"]
+
+
+def test_cli_stream_plain_emits_meta_in_json(capsys: pytest.CaptureFixture[str]) -> None:
+    import json as _json
+    from bridge import cli
+
+    class FakeResponse:
+        status_code = 200
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def iter_lines(self):
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}'
+            yield 'data: {"candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"guarded_meta":{"title_locked":"【代码审查】元信息透出","title_locked_applied":true}}'
+
+    class FakeClient:
+        def stream(self, method: str, url: str, headers=None, json=None, timeout=None):
+            return FakeResponse()
+
+    rc = cli.stream_plain(
+        FakeClient(),  # type: ignore[arg-type]
+        "http://127.0.0.1:18765",
+        "tok",
+        "/raw 【代码审查】元信息透出：test",
+        json_output=True,
+    )
+    assert rc == 0
+    parsed = _json.loads(capsys.readouterr().out)
+    assert parsed["ok"] is True
+    assert parsed["meta"]["title_locked_applied"] is True
+
+
+
+def test_half_width_hollow_brackets_and_timestamp_helpers() -> None:
+    assert srv._extract_auto_bracket_title("[AgentA·1231-0930] PR边界复核：请检查") == ("[AgentA·1231-0930] PR边界复核", "")
+    assert srv._extract_auto_bracket_title("[AgentB·1231-0930]补丁核查") == ("[AgentB·1231-0930] 补丁核查", "")
+    assert srv._extract_auto_bracket_title("[AgentA] 漏时间戳主题：详情") == ("[AgentA] 漏时间戳主题", "")
+    assert srv._extract_auto_bracket_title("［Bot·1231-0930］空心括号：详情") == ("［Bot·1231-0930］空心括号", "")
+    assert srv._extract_auto_bracket_title("[AgentB]：无主题进前缀模式") == ("", "[AgentB]")
+    for bad in (
+        "[System Context]\nhello", "[Piped Stdin]\ndiff", "[ERROR] stack",
+        "[WARN] slow", "[TODO] clean", "[fix] bug", "[1] item", "[x] done",
+        "[v1.2.3] release", "[docs](https://" + "example.com)", "[ref]: https://" + "example.com",
+        "[GET] /api/v1/items", "[POST] body", "[README] explain", "[Ref] above",
+        "[foo][bar]", "[AgentA] (https://" + "example.com)",
+        "［ERROR］ 报错", "［System Context］ 说明", "［1］ 条目",
+        "［docs］(https://" + "example.com)", "［foo］［bar］", "［ref］: https://" + "example.com",
+    ):
+        assert srv._extract_auto_bracket_title(bad) == ("", ""), bad
+    assert srv._inject_timestamp_into_tag("[AgentA]", "1231-0930") == ("[AgentA·1231-0930]", True)
+    assert srv._inject_timestamp_into_tag("[AgentA·1231-0930]", "1231-1000") == ("[AgentA·1231-0930]", False)
+    assert srv._inject_timestamp_into_tag("【BotCLI】", "1231-0930") == ("【BotCLI·1231-0930】", True)
+    assert srv._inject_timestamp_into_tag("［Bot］", "1231-0930") == ("［Bot·1231-0930］", True)
+    assert srv._ensure_explicit_title_timestamp("[AgentA] 边界复核", "1231-0930") == ("[AgentA·1231-0930] 边界复核", True)
+    assert srv._ensure_explicit_title_timestamp("[AgentA·1231-0930] 复核", "1231-1000") == ("[AgentA·1231-0930] 复核", False)
+    assert srv._ensure_explicit_title_timestamp("普通手动标题", "1231-0930") == ("普通手动标题", False)
+    long_tag, ok = srv._inject_timestamp_into_tag("[" + "A" * 46 + "]", "1231-0930")
+    assert ok and len(long_tag) <= 48 and long_tag.endswith("·1231-0930]")
+    # Explicit x_title keeps full 46-char leading tag without truncating to 48-char prefix budget
+    long_explicit, ok_exp = srv._ensure_explicit_title_timestamp("[" + "A" * 46 + "] 主题", "1231-0930")
+    assert ok_exp and long_explicit == "[" + "A" * 46 + "·1231-0930] 主题"
+    # Long x_caller (>42 chars) must still close the right bracket within 48 chars
+    long_caller_pref = srv._format_title_prefix("", "B" * 50)
+    assert len(long_caller_pref) <= 48 and long_caller_pref.startswith("[CLI-") and long_caller_pref.endswith("]")
+    long_caller_ts, ok_lct = srv._inject_timestamp_into_tag(long_caller_pref, "1231-0930")
+    assert ok_lct and len(long_caller_ts) <= 48 and long_caller_ts.endswith("·1231-0930]")
+
+
+
+def test_server_timestamp_and_fallback_prefix_guardrails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_title_timestamp", True)
+    monkeypatch.setitem(srv.state.config, "auto_fallback_title_prefix", "[CLI]")
+    monkeypatch.setattr(srv, "_format_title_timestamp", lambda now=None: "1231-0930")
+    base = "https://" + "gemini.google.com/app/"
+    sent: List[Dict[str, Any]] = []
+
+    async def fake_req(ext, payload, timeout_s=28.0):
+        sent.append(dict(payload))
+        return {"type": "CONVERSATION_RENAMED", "ok": True, "title": payload.get("title") or f"{payload.get('prefix', '')} 自动"}
+
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_req)
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+
+    async def run() -> None:
+        m1 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=None, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_a",
+            started_fresh_chat=True, auto_prompt_text="[AgentA] 漏戳复核：详情",
+        )
+        assert m1["title_locked"] == "[AgentA·1231-0930] 漏戳复核" and m1["title_locked_applied"]
+        m2 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=None, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_b",
+            started_fresh_chat=True, auto_prompt_text="普通提问完全漏前缀",
+        )
+        assert m2["title_prefix"] == "[CLI·1231-0930]" and m2["title_prefix_applied"]
+        m3 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=None, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_c",
+            started_fresh_chat=True, auto_prompt_text="[ERROR] 报错堆栈",
+        )
+        assert m3["title_prefix"] == "[CLI·1231-0930]"
+        n = len(sent)
+        assert await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=None, ephemeral_started_fresh=False,
+            pre_turn_conv_id="conv_b", post_conv_url=base + "conv_b",
+            started_fresh_chat=False, auto_prompt_text="追问",
+        ) == {} and len(sent) == n
+        lc = srv._parse_conversation_lifecycle_options({"x_caller": "AgentB"}, headers={})
+        m5a = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_d",
+            started_fresh_chat=True, auto_prompt_text="T1",
+        )
+        assert m5a["title_prefix"] == "[CLI-AgentB·1231-0930]"
+        n2 = len(sent)
+        monkeypatch.setattr(srv, "_format_title_timestamp", lambda now=None: "1231-0935")
+        m5b = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc, ephemeral_started_fresh=False,
+            pre_turn_conv_id="conv_d", post_conv_url=base + "conv_d",
+            started_fresh_chat=False, auto_prompt_text="T2",
+        )
+        assert m5b["title_prefix"] == "[CLI-AgentB·1231-0930]"
+        assert m5b["title_prefix_effective"] == "[CLI-AgentB·1231-0930]"
+        assert m5b["title_prefix_applied"] is False
+        assert m5b["title_prefix_skipped"] is True
+        assert len(sent) == n2
+
+        # Switching caller on the same conversation must NOT be blocked by previous caller
+        lc_agent_a = srv._parse_conversation_lifecycle_options({"x_caller": "AgentA"}, headers={})
+        m5c = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc_agent_a, ephemeral_started_fresh=False,
+            pre_turn_conv_id="conv_d", post_conv_url=base + "conv_d",
+            started_fresh_chat=False, auto_prompt_text="T3",
+        )
+        assert m5c["title_prefix"] == "[CLI-AgentA·1231-0935]" and m5c["title_prefix_applied"] is True
+        assert len(sent) == n2 + 1
+
+        # Explicit x_title repeated on same conv with auto_title_timestamp=True must dedup & keep original stamp
+        monkeypatch.setattr(srv, "_format_title_timestamp", lambda now=None: "1231-0940")
+        lc_title = srv._parse_conversation_lifecycle_options({"x_title": "[AgentA] 边界复核"}, headers={})
+        mt1 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc_title, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_e",
+            started_fresh_chat=True, auto_prompt_text="T1",
+        )
+        assert mt1["title_locked"] == "[AgentA·1231-0940] 边界复核" and mt1["title_locked_applied"] is True
+        n_t = len(sent)
+        monkeypatch.setattr(srv, "_format_title_timestamp", lambda now=None: "1231-0945")
+        mt2 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc_title, ephemeral_started_fresh=False,
+            pre_turn_conv_id="conv_e", post_conv_url=base + "conv_e",
+            started_fresh_chat=False, auto_prompt_text="T2",
+        )
+        assert mt2["title_locked"] == "[AgentA·1231-0940] 边界复核"
+        assert mt2["title_locked_effective"] == "[AgentA·1231-0940] 边界复核"
+        assert mt2["title_locked_applied"] is False and mt2["title_locked_skipped"] is True
+        assert len(sent) == n_t
+        # Explicit x_title with a DIFFERENT topic on the same conv MUST rename
+        lc_title2 = srv._parse_conversation_lifecycle_options({"x_title": "[AgentA] 新主题"}, headers={})
+        mt3 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc_title2, ephemeral_started_fresh=False,
+            pre_turn_conv_id="conv_e", post_conv_url=base + "conv_e",
+            started_fresh_chat=False, auto_prompt_text="T3",
+        )
+        assert mt3["title_locked"] == "[AgentA·1231-0945] 新主题" and mt3["title_locked_applied"] is True
+        assert len(sent) == n_t + 1
+
+        # Pre-stamped x_caller must not double-stamp and must dedup on Turn 2
+        lc_pre = srv._parse_conversation_lifecycle_options({"x_caller": "AgentB·1231-0930"}, headers={})
+        mp1 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc_pre, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_f",
+            started_fresh_chat=True, auto_prompt_text="T1",
+        )
+        assert mp1["title_prefix"] == "[CLI-AgentB·1231-0930]" and mp1["title_prefix_applied"] is True
+        n_p = len(sent)
+        mp2 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc_pre, ephemeral_started_fresh=False,
+            pre_turn_conv_id="conv_f", post_conv_url=base + "conv_f",
+            started_fresh_chat=False, auto_prompt_text="T2",
+        )
+        assert mp2["title_prefix_skipped"] is True and mp2["title_prefix_applied"] is False
+        assert len(sent) == n_p
+
+        # auto_lock_bracket_title=False + auto_fallback_title_prefix="[CLI]" still triggers fallback
+        monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", False)
+        mf = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=None, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_g",
+            started_fresh_chat=True, auto_prompt_text="[AgentA] 关掉自动提取走兜底",
+        )
+        assert mf["title_prefix"] == "[CLI·1231-0945]" and mf["title_prefix_applied"] is True
+        monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", True)
+
+        # auto_title_timestamp=False preserves unstamped behavior and still dedups identical x_caller
+        monkeypatch.setitem(srv.state.config, "auto_title_timestamp", False)
+        m_nots = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=None, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_h",
+            started_fresh_chat=True, auto_prompt_text="[AgentA] 不带戳基线：详情",
+        )
+        assert m_nots["title_locked"] == "[AgentA] 不带戳基线" and m_nots["title_locked_applied"] is True
+        m_nots_c1 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc, ephemeral_started_fresh=False,
+            pre_turn_conv_id="", post_conv_url=base + "conv_i",
+            started_fresh_chat=True, auto_prompt_text="T1",
+        )
+        assert m_nots_c1["title_prefix"] == "[CLI-AgentB]" and m_nots_c1["title_prefix_applied"] is True
+        n_nt = len(sent)
+        m_nots_c2 = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc, ephemeral_started_fresh=False,
+            pre_turn_conv_id="conv_i", post_conv_url=base + "conv_i",
+            started_fresh_chat=False, auto_prompt_text="T2",
+        )
+        assert m_nots_c2["title_prefix_skipped"] is True and m_nots_c2["title_prefix_applied"] is False
+        assert len(sent) == n_nt
+
+        # Ephemeral deletion clears stamped_conv_ids entry
+        srv.state.remember_stamped_conv("conv_eph", "prefix", "[CLI-AgentB]", "[CLI-AgentB·1231-0945]")
+        assert "conv_eph" in srv.state.stamped_conv_ids
+
+        async def fake_del(ext_obj, payload, timeout_s=15.0):
+            return {"type": "CONVERSATION_DELETED", "ok": True, "url": base}
+
+        monkeypatch.setattr(srv.state, "send_ext_request", fake_del)
+        lc_eph = srv._parse_conversation_lifecycle_options({"x_ephemeral": True}, headers={})
+        m_eph = await srv._apply_post_turn_lifecycle(
+            ext, lifecycle_options=lc_eph, ephemeral_started_fresh=True,
+            pre_turn_conv_id="", post_conv_url=base + "conv_eph",
+            started_fresh_chat=True, auto_prompt_text="tmp",
+        )
+        assert m_eph["ephemeral_deleted"] is True
+        assert "conv_eph" not in srv.state.stamped_conv_ids
+
+    asyncio.run(run())

@@ -44,5 +44,8 @@
     "est_tokens_per_tool_card": 2000,
     "auto_handoff": true,
     "handoff_prompt": "Summarize our current session into a compact handoff brief (<1200 words) for a fresh chat: 1) Goal & constraints, 2) Completed actions & verified facts, 3) Pending items & open errors, 4) Immediate next step. Do not call any tools."
-  }
+  },
+  "auto_lock_bracket_title": true,
+  "auto_title_timestamp": false,
+  "auto_fallback_title_prefix": ""
 }

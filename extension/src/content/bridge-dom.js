@@ -2238,37 +2238,59 @@
       }
     }
     const selectors = [
-      '[data-test-id="actions-menu-button"]',
+      '[data-test-id="actions-menu-button"] button',
+      'button[data-test-id="actions-menu-button"]',
       'button[aria-label*="More options" i]',
       'button[aria-label*="More actions" i]',
       'button[aria-label*="Conversation options" i]',
       'button[aria-label*="Options" i]',
       'button[aria-label*="更多"]',
-      'button[aria-label*="选项"]'
+      'button[aria-label*="选项"]',
+      '[data-test-id="actions-menu-button"]'
     ];
-    for (const scope of scopes) {
-      for (const sel of selectors) {
-        const list = scope.querySelectorAll ? scope.querySelectorAll(sel) : [];
-        for (const btn of list) {
-          if (isCssVisible(btn) && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+    const unwrapButton = function (el) {
+      if (!el) return null;
+      if (String(el.tagName || '').toUpperCase() === 'BUTTON') return el;
+      const inner = el.querySelector ? el.querySelector('button') : null;
+      return inner || el;
+    };
+    const isActionable = function (btn, requireVisible) {
+      if (!btn || !btn.isConnected || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+      if (requireVisible && !isCssVisible(btn)) return false;
+      if (!requireVisible) {
+        for (let cur = btn; cur && cur !== document.documentElement; cur = cur.parentElement) {
+          const style = window.getComputedStyle(cur);
+          if (style && style.display === 'none') return false;
+          if (cur.hidden) return false;
+        }
+      }
+      return true;
+    };
+    const search = function (requireVisible) {
+      for (const scope of scopes) {
+        for (const sel of selectors) {
+          const list = scope.querySelectorAll ? scope.querySelectorAll(sel) : [];
+          for (const raw of list) {
+            const btn = unwrapButton(raw);
+            if (isActionable(btn, requireVisible)) return btn;
+          }
+        }
+        const allBtns = scope.querySelectorAll ? scope.querySelectorAll('button') : [];
+        for (const btn of allBtns) {
+          if (!isActionable(btn, requireVisible)) continue;
+          const icon = btn.querySelector && btn.querySelector(
+            'mat-icon[fonticon="more_vert"], mat-icon[data-mat-icon-name="more_vert"], mat-icon[fonticon="more_horiz"], mat-icon[data-mat-icon-name="more_horiz"]'
+          );
+          if (icon) return btn;
+          const txt = normText(btn.textContent || '');
+          if (txt === 'more_vert' || txt === 'more_horiz' || txt === '...' || txt === '⋯') {
             return btn;
           }
         }
       }
-      const allBtns = scope.querySelectorAll ? scope.querySelectorAll('button') : [];
-      for (const btn of allBtns) {
-        if (!isCssVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-        const icon = btn.querySelector && btn.querySelector(
-          'mat-icon[fonticon="more_vert"], mat-icon[data-mat-icon-name="more_vert"], mat-icon[fonticon="more_horiz"], mat-icon[data-mat-icon-name="more_horiz"]'
-        );
-        if (icon) return btn;
-        const txt = normText(btn.textContent || '');
-        if (txt === 'more_vert' || txt === 'more_horiz' || txt === '...' || txt === '⋯') {
-          return btn;
-        }
-      }
-    }
-    return null;
+      return null;
+    };
+    return search(true) || search(false);
   }
 
   function findMenuItemByPattern(regex, testIdSelectors, root) {
@@ -2445,11 +2467,14 @@
     return false;
   }
 
-  function findDialogConfirmButton(pattern, testIdSelectors, excludeDialogs) {
+  function findDialogConfirmButton(pattern, testIdSelectors, excludeDialogs, preferDialog) {
     const allVisible = getVisibleDialogs();
-    const visibleDialogs = (excludeDialogs && excludeDialogs.size)
+    const filtered = (excludeDialogs && excludeDialogs.size)
       ? allVisible.filter(function (dlg) { return !excludeDialogs.has(dlg); })
       : allVisible;
+    const visibleDialogs = preferDialog
+      ? [preferDialog].concat(filtered.filter(function (d) { return d !== preferDialog; }))
+      : filtered;
     for (const dlg of visibleDialogs) {
       for (const sel of (testIdSelectors || [])) {
         const list = dlg.querySelectorAll ? dlg.querySelectorAll(sel) : [];
@@ -2462,6 +2487,8 @@
       const btns = dlg.querySelectorAll ? dlg.querySelectorAll('button') : [];
       for (const btn of btns) {
         if (!isCssVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        const role = String((btn.getAttribute && btn.getAttribute('role')) || '').toLowerCase();
+        if (role === 'menuitem' || (btn.matches && btn.matches('.mat-mdc-menu-item, .mat-menu-item'))) continue;
         const label = normText(btn.textContent || btn.getAttribute('aria-label') || '');
         if (!label || /^(cancel|取消|close|关闭)$/i.test(label)) continue;
         if (pattern.test(label)) return btn;
@@ -2483,6 +2510,8 @@
   async function renameConversation(opts) {
     const cfg = opts || {};
     const waitMs = Math.max(500, Math.min(10000, Number(cfg.waitMs) || 4500));
+    const settleTitleMs = Math.max(0, Math.min(5000, Number(cfg.settleTitleMs) || 0));
+    const verifyAfterMs = Math.max(0, Math.min(3000, Number(cfg.verifyAfterMs) || 0));
     const explicitTitle = normText(cfg.title || '');
     const prefix = normText(cfg.prefix || '').slice(0, 48);
     if (!explicitTitle && !prefix) {
@@ -2499,15 +2528,24 @@
       return { ok: false, error: 'Not in a saved conversation (/app/<id>).' };
     }
 
+    const PLACEHOLDER_TITLE_RE = /^(new chat|new conversation|untitled|chat|conversation|新对话|新建对话|新会话|未命名|未命名对话)$/i;
     await ensureSidebarConversationsVisible(convId);
     let row = null;
     let currentTitle = '';
     const rowDeadline = Date.now() + waitMs;
+    let settleDeadline = 0;
     while (Date.now() < rowDeadline) {
       row = findConversationRowElement(convId);
       if (row) {
         currentTitle = extractRowTitle(row);
-        if (currentTitle && currentTitle !== convId) break;
+        if (currentTitle && currentTitle !== convId) {
+          if (settleTitleMs > 0 && PLACEHOLDER_TITLE_RE.test(currentTitle)) {
+            if (!settleDeadline) settleDeadline = Math.min(rowDeadline, Date.now() + settleTitleMs);
+            if (Date.now() >= settleDeadline) break;
+          } else {
+            break;
+          }
+        }
       }
       await sleep(200);
     }
@@ -2522,79 +2560,158 @@
         return { ok: true, skipped: true, conversationId: convId, title: currentTitle };
       }
     } else {
-      if (currentTitle === prefix || currentTitle.startsWith(prefix + ' ') || currentTitle.startsWith(prefix)) {
+      const bracketedPrefix = /[\]】]$/.test(prefix);
+      if (
+        currentTitle === prefix ||
+        (bracketedPrefix
+          ? currentTitle.startsWith(prefix)
+          : (currentTitle.startsWith(prefix) && /^[\s:：\-—–_·]/.test(currentTitle.slice(prefix.length))))
+      ) {
         return { ok: true, skipped: true, conversationId: convId, title: currentTitle };
       }
-      desiredTitle = (prefix + ' ' + (currentTitle || 'Chat')).trim().slice(0, 120);
-    }
-
-    const menuOpened = await openConversationActionMenu(row);
-    if (!menuOpened) {
-      return { ok: false, conversationId: convId, error: 'Could not open conversation actions menu.' };
-    }
-    const renameItem = findMenuItemByPattern(/(^|\b)rename(\b|$)|重命名/i, [
-      '[data-test-id="rename-button"]',
-      'button[aria-label*="Rename" i]',
-      'button[aria-label*="重命名"]'
-    ]);
-    if (!renameItem) {
-      return { ok: false, conversationId: convId, error: 'Rename menu item not found.' };
-    }
-    dispatchRealClick(renameItem);
-
-    let input = null;
-    const inputDeadline = Date.now() + 2500;
-    const inputSelectors = [
-      '[role="dialog"] input',
-      'mat-dialog-container input',
-      '.cdk-overlay-pane input',
-      'input[aria-label*="Rename" i]',
-      'input[aria-label*="重命名"]',
-      'input[type="text"]'
-    ];
-    while (Date.now() < inputDeadline && !input) {
-      for (const sel of inputSelectors) {
-        const list = document.querySelectorAll(sel);
-        for (const el of list) {
-          if (isCssVisible(el) && !el.disabled) {
-            input = el;
-            break;
-          }
+      const isPlaceholder = !currentTitle || PLACEHOLDER_TITLE_RE.test(currentTitle);
+      if (isPlaceholder) {
+        desiredTitle = prefix.slice(0, 120);
+      } else {
+        const barePrefix = prefix
+          .replace(/^(?:\[|【)\s*/, '')
+          .replace(/\s*(?:\]|】)$/, '')
+          .replace(/^CLI[\-_·\s]+/i, '')
+          .trim();
+        if (
+          barePrefix &&
+          (currentTitle === barePrefix ||
+            (currentTitle.startsWith(barePrefix) && /^[\s:：\-—–_·]/.test(currentTitle.slice(barePrefix.length))))
+        ) {
+          const tail = currentTitle.slice(barePrefix.length).replace(/^[\s:：\-—–_·]+/, '').trim();
+          desiredTitle = (tail ? (prefix + ' ' + tail) : prefix).slice(0, 120);
+        } else {
+          desiredTitle = (prefix + ' ' + currentTitle).trim().slice(0, 120);
         }
-        if (input) break;
       }
-      if (!input) await sleep(80);
-    }
-    if (!input) {
-      return { ok: false, conversationId: convId, error: 'Rename input field not found.' };
     }
 
-    try { input.focus(); } catch (e) {}
-    setNativeInputValue(input, desiredTitle);
-    await sleep(80);
+    async function performDialogRename(targetRow, targetTitle) {
+      const menuOpened = await openConversationActionMenu(targetRow);
+      if (!menuOpened || !menuOpened.ok) {
+        return { ok: false, conversationId: convId, error: 'Could not open conversation actions menu.' };
+      }
+      const renameItem = findMenuItemByPattern(/(^|\b)rename(\b|$)|重命名/i, [
+        '[data-test-id="rename-button"]',
+        'button[aria-label*="Rename" i]',
+        'button[aria-label*="重命名"]'
+      ], menuOpened.root);
+      if (!renameItem) {
+        return { ok: false, conversationId: convId, error: 'Rename menu item not found.' };
+      }
+      dispatchRealClick(renameItem);
 
-    const confirmBtn = findDialogConfirmButton(/^(rename|save|ok|confirm|重命名|保存|确定)$/i, [
-      '[data-test-id="rename-confirm-button"]',
-      '[data-test-id="confirm-button"]'
-    ]);
-    if (confirmBtn) {
-      dispatchRealClick(confirmBtn);
-    } else {
-      try {
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-        input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
-      } catch (e) {}
-    }
+      let input = null;
+      const inputDeadline = Date.now() + 3500;
+      const inputSelectors = [
+        '[role="dialog"] input',
+        'mat-dialog-container input',
+        '.cdk-overlay-pane input',
+        'input[aria-label*="Rename" i]',
+        'input[aria-label*="重命名"]',
+        'input.native-input',
+        'input[type="text"]'
+      ];
+      while (Date.now() < inputDeadline && !input) {
+        for (const sel of inputSelectors) {
+          const list = document.querySelectorAll(sel);
+          for (const el of list) {
+            if (isCssVisible(el) && !el.disabled) {
+              input = el;
+              break;
+            }
+          }
+          if (input) break;
+        }
+        if (!input) await sleep(80);
+      }
+      if (!input) {
+        return { ok: false, conversationId: convId, error: 'Rename input field not found.' };
+      }
 
-    const closeDeadline = Date.now() + 2500;
-    while (Date.now() < closeDeadline) {
-      if (!input.isConnected || !isCssVisible(input)) break;
+      const ownerDialog = input.closest
+        ? input.closest('[role="dialog"], [role="alertdialog"], mat-dialog-container, .mdc-dialog, .cdk-overlay-pane')
+        : null;
+      try { input.focus(); } catch (e) {}
+      setNativeInputValue(input, targetTitle);
       await sleep(80);
+
+      const confirmBtn = findDialogConfirmButton(/^(rename|save|ok|confirm|重命名|保存|确定)$/i, [
+        '[data-test-id="rename-confirm-button"]',
+        '[data-test-id="confirm-button"]'
+      ], null, ownerDialog);
+      if (confirmBtn) {
+        dispatchRealClick(confirmBtn);
+      } else {
+        try {
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+          input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+        } catch (e) {}
+      }
+
+      const closeDeadline = Date.now() + 2500;
+      let dialogClosed = false;
+      while (Date.now() < closeDeadline) {
+        if (!input.isConnected || !isCssVisible(input)) {
+          dialogClosed = true;
+          break;
+        }
+        await sleep(80);
+      }
+      if (!dialogClosed) {
+        try {
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        } catch (e) {}
+        return { ok: false, conversationId: convId, error: 'Rename dialog did not close after confirm.' };
+      }
+
+      return { ok: true };
+    }
+
+    const firstRes = await performDialogRename(row, desiredTitle);
+    if (!firstRes.ok) {
+      return firstRes;
+    }
+
+    let retried = false;
+    if (verifyAfterMs > 0) {
+      await sleep(verifyAfterMs);
+      const checkRow = findConversationRowElement(convId);
+      const observed = checkRow ? extractRowTitle(checkRow) : '';
+      if (!checkRow) {
+        return { ok: false, retried: false, conversationId: convId, error: 'Conversation row disappeared during rename verification.' };
+      }
+      if (observed && observed !== desiredTitle) {
+        const retryRes = await performDialogRename(checkRow, desiredTitle);
+        if (!retryRes.ok) {
+          return { ok: false, retried: true, conversationId: convId, error: retryRes.error || 'Rename retry failed.' };
+        }
+        retried = true;
+        await sleep(250);
+        const postRow = findConversationRowElement(convId);
+        const postObserved = postRow ? extractRowTitle(postRow) : '';
+        if (postObserved && postObserved !== desiredTitle) {
+          return {
+            ok: false,
+            retried: true,
+            conversationId: convId,
+            title: postObserved,
+            error: 'Conversation title was overwritten again after retry.'
+          };
+        }
+      }
     }
 
     return {
       ok: true,
       skipped: false,
+      retried: retried,
       conversationId: convId,
       previousTitle: currentTitle,
       title: desiredTitle
