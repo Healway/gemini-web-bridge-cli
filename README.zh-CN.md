@@ -281,6 +281,34 @@ flowchart LR
   - 无需安装任何插件、无需改动代码——只要本桥接在后台运行，把仓库内置的纯文档 Skill 模板 [`examples/skill/gemini-web-assistant/SKILL.md`](examples/skill/gemini-web-assistant/SKILL.md) 复制到你的主 Agent 的 `skills/` 目录即可开箱即用。
   - 之后你的主 Agent 在写代码时，就可以随时通过 `bridge/cli.py -p ... --json` 召唤本机 Gemini 网页端帮忙做 `/web` 联网查证、Diff 代码二审、长日志排错或 `@img:` 截图分析。
 
+### 内置零依赖 MCP (`stdio`) 服务
+
+面向支持 MCP 的客户端（Claude Code、Codex、DeepSeek Harness、Cherry Studio 等），仓库内置 `bridge/mcp_tool_server.py`，**仅依赖 Python 标准库**即可将已运行的 `127.0.0.1:18765` 桥接封装为标准 MCP `stdio` 服务（零额外依赖、零 `env` 传密钥、直连回环地址绕过系统代理）：
+
+- **暴露工具（5 个）**：
+  - `gemini_web_consult` — 单次高密度顾问召唤（`raw` / `web` / `mcp`），默认新开对话并加时间戳括号头，支持 `media_paths`、可选思考过程，以及严格 UTF-16 字数预算裁剪与原子落盘。
+  - `gemini_web_callback` — 定向回传既有网页对话（封装 `POST /api/callback`，复用防撞锁，支持 `target`、`wait_lock_sec`、`restore_url`、`caller_prefix`）。
+  - `gemini_web_status` — 查询 `/api/health` + `/api/state`（扩展连接、`page_healthy`、当前模型、思考深度与对话模式）。
+  - `gemini_web_ask` / `gemini_web_search` — 向后兼容保留的旧工具别名。
+- **常用启动参数**：`--server-name`（默认 `gemini-web-bridge`）、`--caller`、`--bracket-style ascii|fullwidth`、`--ephemeral`、`--max-utf16-chars`、`--overflow-dir`、`--include-reasoning`。
+- **MCP 客户端配置示例**：
+  ```json
+  {
+    "mcpServers": {
+      "gemini-web-bridge": {
+        "command": "python",
+        "args": [
+          "<REPO_DIR>/bridge/mcp_tool_server.py",
+          "--server-name", "gemini-web-bridge",
+          "--caller", "Agent",
+          "--bracket-style", "ascii",
+          "--max-utf16-chars", "3500"
+        ]
+      }
+    }
+  }
+  ```
+
 ---
 
 ## 多账号切换
