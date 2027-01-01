@@ -1138,3 +1138,171 @@ def test_server_timestamp_and_fallback_prefix_guardrails(tmp_path: Path, monkeyp
         assert "conv_eph" not in srv.state.stamped_conv_ids
 
     asyncio.run(run())
+
+
+def test_timeout_with_new_conversation_applies_best_effort_title_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", True)
+    monkeypatch.setitem(srv.state.config, "auto_title_timestamp", True)
+    monkeypatch.setitem(srv.state.config, "auto_fallback_title_prefix", "[CLI]")
+    srv.state.stamped_conv_ids.clear()
+
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+    ext.url = "https://gemini.google.com/app"
+    sent: List[Dict[str, Any]] = []
+
+    async def fake_ext_req(ext_obj, payload, timeout_s=15.0):
+        sent.append(payload)
+        if payload["type"] == "NEW_CHAT":
+            return {"type": "NEW_CHAT_DONE", "ok": True, "url": "https://gemini.google.com/app", "tabId": 10}
+        if payload["type"] == "STOP_TURN":
+            return {"type": "STOP_TURN_RESULT", "ok": True, "clickedStop": True}
+        if payload["type"] == "RENAME_CONVERSATION":
+            return {"type": "CONVERSATION_RENAMED", "ok": True, "title": payload["title"]}
+        return {"ok": True}
+
+    async def fake_exec_timeout(*args, **kwargs):
+        yield {
+            "kind": "error",
+            "code": "timeout",
+            "error": "Turn timed out after 600s",
+            "turn_done_url": "https://gemini.google.com/app/newtimeout123",
+            "turn_done_tab_id": 10,
+        }
+
+    async def fake_healthy(ext_obj):
+        return True
+
+    async def fake_sleep(delay):
+        return None
+
+    monkeypatch.setattr(srv.state, "get_active_extension", lambda: ext)
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_ext_req)
+    monkeypatch.setattr(srv, "execute_web_turn", fake_exec_timeout)
+    monkeypatch.setattr(srv, "_ensure_extension_page_healthy", fake_healthy)
+    monkeypatch.setattr(srv, "_format_title_timestamp", lambda now=None: "1231-2040")
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    async def run():
+        body = {"contents": [{"role": "user", "parts": [{"text": "/new [Agy] 标题测试：请输出内容"}]}]}
+        chunks = [c async for c in srv.stream_turn_chunks(body, "gemini-web")]
+        assert len(chunks) == 1
+        meta = chunks[0].get("guarded_meta") or {}
+        assert meta.get("title_locked") == "[Agy·1231-2040] 标题测试"
+        assert meta.get("title_locked_applied") is True
+        types = [p["type"] for p in sent]
+        assert "STOP_TURN" in types and "RENAME_CONVERSATION" in types
+        assert types.index("STOP_TURN") < types.index("RENAME_CONVERSATION")
+        renames = [p for p in sent if p["type"] == "RENAME_CONVERSATION"]
+        assert len(renames) == 1
+        assert renames[0]["conversationId"] == "newtimeout123"
+        assert renames[0]["title"] == "[Agy·1231-2040] 标题测试"
+        assert renames[0]["verifyAfterMs"] == 1200
+
+    asyncio.run(run())
+
+
+def test_timeout_ephemeral_never_deletes_or_renames(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", True)
+    monkeypatch.setitem(srv.state.config, "auto_title_timestamp", True)
+    srv.state.stamped_conv_ids.clear()
+
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+    ext.url = "https://gemini.google.com/app"
+    sent: List[Dict[str, Any]] = []
+
+    async def fake_ext_req(ext_obj, payload, timeout_s=15.0):
+        sent.append(payload)
+        if payload["type"] == "NEW_CHAT":
+            return {"type": "NEW_CHAT_DONE", "ok": True, "url": "https://gemini.google.com/app", "tabId": 10}
+        return {"ok": True}
+
+    async def fake_exec_timeout(*args, **kwargs):
+        yield {
+            "kind": "error",
+            "code": "timeout",
+            "error": "Turn timed out after 600s",
+            "turn_done_url": "https://gemini.google.com/app/ephtimeout456",
+            "turn_done_tab_id": 10,
+        }
+
+    async def fake_healthy(ext_obj):
+        return True
+
+    monkeypatch.setattr(srv.state, "get_active_extension", lambda: ext)
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_ext_req)
+    monkeypatch.setattr(srv, "execute_web_turn", fake_exec_timeout)
+    monkeypatch.setattr(srv, "_ensure_extension_page_healthy", fake_healthy)
+
+    async def run():
+        body = {"contents": [{"role": "user", "parts": [{"text": "[Runner] 临时任务"}]}]}
+        lc = {"title": "", "title_prefix": "[Runner]", "caller": "Runner", "ephemeral": True}
+        chunks = [c async for c in srv.stream_turn_chunks(body, "gemini-web", lifecycle_options=lc)]
+        assert len(chunks) == 1
+        assert "guarded_meta" not in chunks[0]
+        assert not any(p["type"] in {"DELETE_CONVERSATION", "RENAME_CONVERSATION"} for p in sent)
+
+    asyncio.run(run())
+
+
+def test_timeout_without_new_conv_id_skips_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", True)
+    monkeypatch.setitem(srv.state.config, "auto_title_timestamp", True)
+    srv.state.stamped_conv_ids.clear()
+
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+    ext.url = "https://gemini.google.com/app/existing789"
+    sent: List[Dict[str, Any]] = []
+
+    async def fake_ext_req(ext_obj, payload, timeout_s=15.0):
+        sent.append(payload)
+        if payload["type"] == "NEW_CHAT":
+            return {"type": "NEW_CHAT_DONE", "ok": True, "url": "https://gemini.google.com/app", "tabId": 10}
+        return {"ok": True}
+
+    async def fake_healthy(ext_obj):
+        return True
+
+    monkeypatch.setattr(srv.state, "get_active_extension", lambda: ext)
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_ext_req)
+    monkeypatch.setattr(srv, "_ensure_extension_page_healthy", fake_healthy)
+
+    async def run():
+        # Case 1: /new timeout still on /app (no conv id)
+        async def fake_exec_app(*args, **kwargs):
+            yield {
+                "kind": "error",
+                "code": "timeout",
+                "error": "Turn timed out",
+                "turn_done_url": "https://gemini.google.com/app",
+                "turn_done_tab_id": 10,
+            }
+
+        monkeypatch.setattr(srv, "execute_web_turn", fake_exec_app)
+        body = {"contents": [{"role": "user", "parts": [{"text": "/new [Agy] 空会话"}]}]}
+        chunks1 = [c async for c in srv.stream_turn_chunks(body, "gemini-web")]
+        assert "guarded_meta" not in chunks1[0]
+
+        # Case 2: timeout URL matches pre_turn_conv_id (no new conversation created)
+        ext.url = "https://gemini.google.com/app/existing789"
+
+        async def fake_exec_same(*args, **kwargs):
+            yield {
+                "kind": "error",
+                "code": "timeout",
+                "error": "Turn timed out",
+                "turn_done_url": "https://gemini.google.com/app/existing789",
+                "turn_done_tab_id": 10,
+            }
+
+        monkeypatch.setattr(srv, "execute_web_turn", fake_exec_same)
+        chunks2 = [c async for c in srv.stream_turn_chunks(body, "gemini-web")]
+        assert "guarded_meta" not in chunks2[0]
+        assert not any(p["type"] == "RENAME_CONVERSATION" for p in sent)
+
+    asyncio.run(run())

@@ -94,14 +94,52 @@ if (-not (Test-BridgeHealthy -Url $healthUrl)) {
     Write-Info "[Bridge] Starting local Gemini Bridge on ${bridgeHost}:${bridgePort}..." "Cyan"
     $outLog = Join-Path $LogsDir "bridge.log"
     $errLog = Join-Path $LogsDir "bridge.err.log"
-    $env:GEMINI_BRIDGE_ROOT = $Root
-    $proc = Start-Process -FilePath $VenvPython `
-        -ArgumentList @("-m", "bridge.server") `
-        -WorkingDirectory $Root `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $outLog `
-        -RedirectStandardError $errLog `
-        -PassThru
+    $VenvPythonW = Join-Path $Root "venv\Scripts\pythonw.exe"
+    $ServerPython = if (Test-Path $VenvPythonW) { $VenvPythonW } else { $VenvPython }
+    $launcherPy = @'
+import os, subprocess, sys
+py_exe, root, out_log, err_log = sys.argv[1:5]
+env = os.environ.copy()
+env['GEMINI_BRIDGE_ROOT'] = root
+base_flags = (
+    getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+    | getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+)
+breakaway = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', 0)
+si = subprocess.STARTUPINFO() if hasattr(subprocess, 'STARTUPINFO') else None
+if si is not None:
+    si.dwFlags |= getattr(subprocess, 'STARTF_USESHOWWINDOW', 0)
+    si.wShowWindow = 0
+with open(out_log, 'wb') as fout, open(err_log, 'wb') as ferr:
+    try:
+        p = subprocess.Popen(
+            [py_exe, '-m', 'bridge.server'],
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=fout,
+            stderr=ferr,
+            close_fds=True,
+            startupinfo=si,
+            creationflags=base_flags | breakaway,
+        )
+    except OSError:
+        p = subprocess.Popen(
+            [py_exe, '-m', 'bridge.server'],
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=fout,
+            stderr=ferr,
+            close_fds=True,
+            startupinfo=si,
+            creationflags=base_flags,
+        )
+print(p.pid)
+'@
+    $launcherB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($launcherPy))
+    $bridgePidRaw = & $VenvPython -c "import base64; exec(base64.b64decode('$launcherB64').decode('utf-8'))" $ServerPython $Root $outLog $errLog
+    $bridgePid = if ($bridgePidRaw) { ($bridgePidRaw | Select-Object -Last 1).ToString().Trim() } else { "unknown" }
 
     $ready = $false
     for ($i = 0; $i -lt 30; $i++) {
@@ -114,7 +152,7 @@ if (-not (Test-BridgeHealthy -Url $healthUrl)) {
     if (-not $ready) {
         Write-Warning "Bridge server did not respond on $healthUrl within 10s. Check $errLog"
     } else {
-        Write-Info "[Bridge] Healthy (PID $($proc.Id)) at $httpUrl" "Green"
+        Write-Info "[Bridge] Healthy (PID $bridgePid) at $httpUrl" "Green"
     }
 } else {
     Write-Info "[Bridge] Already running at $httpUrl" "Green"

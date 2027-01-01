@@ -25,6 +25,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -1790,6 +1791,76 @@ def run_tui(client: httpx.Client, base_url: str, token: str) -> int:
         _send_turn(user_in)
 
 
+def _read_piped_stdin(
+    prompt_arg: Optional[str],
+    *,
+    stdin: Any = None,
+    pipe_probe_timeout_s: float = 0.35,
+) -> Tuple[bool, str]:
+    """Read piped stdin without hanging forever when -p already carries a prompt and stdin is an idle pipe."""
+    stream = sys.stdin if stdin is None else stdin
+    if stream is None:
+        return True, ""
+    is_tty = bool(getattr(stream, "isatty", lambda: False)())
+    if is_tty:
+        return True, ""
+    if prompt_arg is None or prompt_arg == "-":
+        return False, stream.read()
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        return False, stream.read()
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return False, ""
+    if stat.S_ISREG(st.st_mode):
+        return False, stream.read()
+
+    if os.name == "nt":
+        try:
+            import msvcrt
+            from ctypes import wintypes
+
+            handle = msvcrt.get_osfhandle(fd)
+            kernel32 = ctypes.windll.kernel32
+            file_type = kernel32.GetFileType(wintypes.HANDLE(handle))
+            if file_type == 1:  # FILE_TYPE_DISK
+                return False, stream.read()
+            if file_type == 2:  # FILE_TYPE_CHAR (e.g. NUL device or console)
+                return False, ""
+            if file_type == 3:  # FILE_TYPE_PIPE
+                deadline = time.monotonic() + max(0.0, float(pipe_probe_timeout_s))
+                avail = wintypes.DWORD(0)
+                while True:
+                    ok = kernel32.PeekNamedPipe(
+                        wintypes.HANDLE(handle),
+                        None,
+                        0,
+                        None,
+                        ctypes.byref(avail),
+                        None,
+                    )
+                    if not ok:
+                        return False, ""
+                    if avail.value > 0:
+                        return False, stream.read()
+                    if time.monotonic() >= deadline:
+                        return False, ""
+                    time.sleep(0.015)
+            return False, ""
+        except Exception:
+            return False, ""
+
+    try:
+        ready, _, _ = select.select([fd], [], [], max(0.0, float(pipe_probe_timeout_s)))
+    except (OSError, ValueError):
+        return False, ""
+    if not ready:
+        return False, ""
+    return False, stream.read()
+
+
 def _resolve_non_interactive_prompt(prompt_arg: Optional[str], stdin_is_tty: bool, stdin_text: str) -> Optional[str]:
     """Combine -p argument and piped stdin cleanly for script/harness invocation."""
     piped = stdin_text.strip() if not stdin_is_tty else ""
@@ -1889,8 +1960,7 @@ def main() -> int:
         print(f"Missing bridge_token in {SECRETS_PATH}. Start the bridge first.", file=sys.stderr)
         return 1
 
-    stdin_is_tty = sys.stdin.isatty()
-    stdin_text = "" if stdin_is_tty else sys.stdin.read()
+    stdin_is_tty, stdin_text = _read_piped_stdin(args.prompt)
     non_interactive_prompt = _resolve_non_interactive_prompt(args.prompt, stdin_is_tty, stdin_text)
 
     with httpx.Client(trust_env=False) as client:
