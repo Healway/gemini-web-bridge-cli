@@ -94,7 +94,7 @@ if (-not (Test-BridgeHealthy -Url $healthUrl)) {
     Write-Info "[Bridge] Starting local Gemini Bridge on ${bridgeHost}:${bridgePort}..." "Cyan"
     $outLog = Join-Path $LogsDir "bridge.log"
     $errLog = Join-Path $LogsDir "bridge.err.log"
-    $VenvPythonW = Join-Path $Root "venv\Scripts\pythonw.exe"
+    $VenvPythonW = Join-Path (Split-Path -Parent $VenvPython) "pythonw.exe"
     $ServerPython = if (Test-Path $VenvPythonW) { $VenvPythonW } else { $VenvPython }
     $launcherPy = @'
 import os, subprocess, sys
@@ -139,20 +139,24 @@ print(p.pid)
 '@
     $launcherB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($launcherPy))
     $bridgePidRaw = & $VenvPython -c "import base64; exec(base64.b64decode('$launcherB64').decode('utf-8'))" $ServerPython $Root $outLog $errLog
-    $bridgePid = if ($bridgePidRaw) { ($bridgePidRaw | Select-Object -Last 1).ToString().Trim() } else { "unknown" }
-
-    $ready = $false
-    for ($i = 0; $i -lt 30; $i++) {
-        Start-Sleep -Milliseconds 350
-        if (Test-BridgeHealthy -Url $healthUrl) {
-            $ready = $true
-            break
-        }
-    }
-    if (-not $ready) {
-        Write-Warning "Bridge server did not respond on $healthUrl within 10s. Check $errLog"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Bridge launcher failed (exit $LASTEXITCODE). Check $errLog"
     } else {
-        Write-Info "[Bridge] Healthy (PID $bridgePid) at $httpUrl" "Green"
+        $bridgePid = if ($bridgePidRaw) { ($bridgePidRaw | Select-Object -Last 1).ToString().Trim() } else { "unknown" }
+
+        $ready = $false
+        for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 350
+            if (Test-BridgeHealthy -Url $healthUrl) {
+                $ready = $true
+                break
+            }
+        }
+        if (-not $ready) {
+            Write-Warning "Bridge server did not respond on $healthUrl within 10s. Check $errLog"
+        } else {
+            Write-Info "[Bridge] Healthy (PID $bridgePid) at $httpUrl" "Green"
+        }
     }
 } else {
     Write-Info "[Bridge] Already running at $httpUrl" "Green"

@@ -800,6 +800,8 @@
         wsSend({
           type: 'STOP_TURN_RESULT',
           requestId: msg.requestId || null,
+          tabId: tab.id,
+          url: (resp && resp.url) || (tab && tab.url) || '',
           ok: !!(resp && resp.ok),
           clickedStop: !!(resp && resp.clickedStop)
         });

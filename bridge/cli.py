@@ -1795,7 +1795,7 @@ def _read_piped_stdin(
     prompt_arg: Optional[str],
     *,
     stdin: Any = None,
-    pipe_probe_timeout_s: float = 0.35,
+    pipe_probe_timeout_s: float = 0.6,
 ) -> Tuple[bool, str]:
     """Read piped stdin without hanging forever when -p already carries a prompt and stdin is an idle pipe."""
     stream = sys.stdin if stdin is None else stdin
@@ -1819,6 +1819,7 @@ def _read_piped_stdin(
 
     if os.name == "nt":
         try:
+            import ctypes
             import msvcrt
             from ctypes import wintypes
 
@@ -1849,7 +1850,7 @@ def _read_piped_stdin(
                         return False, ""
                     time.sleep(0.015)
             return False, ""
-        except Exception:
+        except (OSError, ValueError, AttributeError):
             return False, ""
 
     try:
