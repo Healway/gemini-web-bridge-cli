@@ -1668,6 +1668,7 @@ async def _apply_timeout_best_effort_title(
         stop_payload: Dict[str, Any] = {"type": "STOP_TURN"}
         if isinstance(target_tab_id, int) and target_tab_id > 0:
             stop_payload["targetTabId"] = target_tab_id
+            stop_payload["strictTargetTab"] = True
         try:
             stop_resp = await state.send_ext_request(ext, stop_payload, timeout_s=5.0)
             if isinstance(stop_resp, dict) and stop_resp.get("clickedStop"):

@@ -166,7 +166,15 @@ def _load_conn() -> Tuple[str, str]:
     if CONFIG_PATH.is_file():
         try:
             cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            host = str(cfg.get("host") or host)
+            raw_host = str(cfg.get("host") or host).strip()
+            if raw_host == "0.0.0.0":
+                host = "127.0.0.1"
+            elif raw_host in ("::", "[::]"):
+                host = "[::1]"
+            elif ":" in raw_host and not raw_host.startswith("["):
+                host = f"[{raw_host}]"
+            elif raw_host:
+                host = raw_host
             port = int(cfg.get("port") or port)
         except Exception:
             pass
@@ -968,6 +976,9 @@ def _handle_request(req: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+_MAX_MCP_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
 def _read_message() -> Optional[Tuple[Any, bool]]:
     """Read one JSON-RPC message (supports newline-delimited JSON and Content-Length framing)."""
     buf = sys.stdin.buffer
@@ -980,6 +991,8 @@ def _read_message() -> Optional[Tuple[Any, bool]]:
             continue
         if stripped.lower().startswith(b"content-length:"):
             length = int(stripped.split(b":", 1)[1].strip())
+            if length < 0 or length > _MAX_MCP_MESSAGE_BYTES:
+                raise ValueError(f"Invalid Content-Length: {length}")
             while True:
                 hdr = buf.readline()
                 if not hdr or hdr in (b"\r\n", b"\n"):
