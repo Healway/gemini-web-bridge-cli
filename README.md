@@ -287,6 +287,34 @@ Beyond the built-in TUI CLI, the bridge also exposes a **local-only (`127.0.0.1`
   - Keep this bridge running in the background and drop the bundled pure-Markdown Skill template [`examples/skill/gemini-web-assistant/SKILL.md`](examples/skill/gemini-web-assistant/SKILL.md) into your host agent's `skills/` directory (no plugin installation or code changes required).
   - Your main coding agent can then delegate Google Search (`/web`), second-opinion diff reviews, long-log diagnosis, or screenshot inspection (`@img:`) directly to your local Gemini Web subscription via `bridge/cli.py -p ... --json`.
 
+### Built-in Zero-Dependency MCP (`stdio`) Server
+
+For MCP-capable clients (Claude Code, Codex, DeepSeek Harness, Cherry Studio, etc.), `bridge/mcp_tool_server.py` exposes the running bridge over standard MCP `stdio` using **only the Python standard library** (no extra packages, no env-var secrets, loopback-only with system proxy bypass):
+
+- **Tools (5)**:
+  - `gemini_web_consult` — Single-turn high-density consultation (`raw` / `web` / `mcp`), new chat + timestamped bracket header by default, optional `media_paths`, optional reasoning output, and strict UTF-16 output budgeting with atomic overflow files.
+  - `gemini_web_callback` — Directed callback into an existing conversation via `POST /api/callback` (uses the bridge anti-collision turn lock; supports `target`, `wait_lock_sec`, `restore_url`, `caller_prefix`).
+  - `gemini_web_status` — Live `/api/health` + `/api/state` check (`extension_connected`, `page_healthy`, active model, thinking level, chat mode).
+  - `gemini_web_ask` / `gemini_web_search` — Legacy aliases kept for backward compatibility.
+- **Common CLI flags**: `--server-name` (default `gemini-web-bridge`), `--caller`, `--bracket-style ascii|fullwidth`, `--ephemeral`, `--max-utf16-chars`, `--overflow-dir`, `--include-reasoning`.
+- **Example MCP client snippet**:
+  ```json
+  {
+    "mcpServers": {
+      "gemini-web-bridge": {
+        "command": "python",
+        "args": [
+          "<REPO_DIR>/bridge/mcp_tool_server.py",
+          "--server-name", "gemini-web-bridge",
+          "--caller", "Agent",
+          "--bracket-style", "ascii",
+          "--max-utf16-chars", "3500"
+        ]
+      }
+    }
+  }
+  ```
+
 ---
 
 ## Multi-Account Switching

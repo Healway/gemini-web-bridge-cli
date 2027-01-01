@@ -264,4 +264,5 @@ def test_mcp_tool_server_media_paths_and_slash_commands(tmp_path: Path) -> None:
     # Missing file returns clean MCP error without calling HTTP
     err_res = mcp_tool_server._ask_bridge("test", media_paths=[str(tmp_path / "nope.mp4")])
     assert err_res["isError"] is True
-    assert "找不到媒体文件" in err_res["content"][0]["text"]
+    err_text = err_res["content"][0]["text"]
+    assert ("media file not found" in err_text.lower()) or ("找不到媒体文件" in err_text)
