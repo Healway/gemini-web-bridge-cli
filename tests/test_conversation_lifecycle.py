@@ -1306,3 +1306,193 @@ def test_timeout_without_new_conv_id_skips_rename(tmp_path: Path, monkeypatch: p
         assert not any(p["type"] == "RENAME_CONVERSATION" for p in sent)
 
     asyncio.run(run())
+
+
+def test_new_chat_unwraps_stacked_raw_web_mcp_and_locks_title(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", True)
+    monkeypatch.setitem(srv.state.config, "auto_title_timestamp", True)
+    monkeypatch.setitem(srv.state.config, "auto_fallback_title_prefix", "[CLI]")
+    srv.state.stamped_conv_ids.clear()
+
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+    ext.url = "https://gemini.google.com/app"
+    captured: List[Dict[str, Any]] = []
+    renames: List[Dict[str, Any]] = []
+    seq = {"n": 0}
+
+    async def fake_ext_req(ext_obj, payload, timeout_s=15.0):
+        if payload["type"] == "NEW_CHAT":
+            return {"type": "NEW_CHAT_DONE", "ok": True, "url": "https://gemini.google.com/app", "tabId": 10}
+        if payload["type"] == "RENAME_CONVERSATION":
+            renames.append(dict(payload))
+            return {"type": "CONVERSATION_RENAMED", "ok": True, "title": payload["title"]}
+        return {"ok": True}
+
+    async def fake_exec_turn(ext_obj, prompt_text, images, **kwargs):
+        seq["n"] += 1
+        captured.append({"prompt": prompt_text, "apply_prefix": kwargs.get("apply_prefix")})
+        yield {
+            "kind": "done",
+            "in_tokens": 5,
+            "out_tokens": 5,
+            "turn_done_url": f"https://gemini.google.com/app/stackconv{seq['n']}",
+            "turn_done_tab_id": 10,
+        }
+
+    async def fake_healthy(ext_obj):
+        return True
+
+    monkeypatch.setattr(srv.state, "get_active_extension", lambda: ext)
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_ext_req)
+    monkeypatch.setattr(srv, "execute_web_turn", fake_exec_turn)
+    monkeypatch.setattr(srv, "_ensure_extension_page_healthy", fake_healthy)
+    monkeypatch.setattr(srv, "_format_title_timestamp", lambda now=None: "1231-2040")
+
+    async def run():
+        # 1) /new /raw
+        c1 = [c async for c in srv.stream_turn_chunks({"contents": [{"role": "user", "parts": [{"text": "/new /raw [Agy] 精简复核：帮我看看改动"}]}]}, "gemini-web")]
+        assert captured[-1]["prompt"] == "[Agy] 精简复核：帮我看看改动"
+        assert captured[-1]["apply_prefix"] is False
+        assert c1[-1]["guarded_meta"]["title_locked"] == "[Agy·1231-2040] 精简复核"
+
+        # 2) /new /web
+        c2 = [c async for c in srv.stream_turn_chunks({"contents": [{"role": "user", "parts": [{"text": "/new /web [Agy] 查资料"}]}]}, "gemini-web")]
+        assert "Use native Google Search" in captured[-1]["prompt"]
+        assert captured[-1]["prompt"].endswith("[Agy] 查资料")
+        assert captured[-1]["apply_prefix"] is False
+        assert c2[-1]["guarded_meta"]["title_locked"] == "[Agy·1231-2040] 查资料"
+
+        # 3) /new /mcp
+        c3 = [c async for c in srv.stream_turn_chunks({"contents": [{"role": "user", "parts": [{"text": "/new /mcp [Agy] 本地命令"}]}]}, "gemini-web")]
+        assert captured[-1]["prompt"] == "[Agy] 本地命令"
+        assert captured[-1]["apply_prefix"] is True
+        assert c3[-1]["guarded_meta"]["title_locked"] == "[Agy·1231-2040] 本地命令"
+
+        # 4) bare /new /raw sends nothing
+        before = len(captured)
+        c4 = [c async for c in srv.stream_turn_chunks({"contents": [{"role": "user", "parts": [{"text": "/new /raw"}]}]}, "gemini-web")]
+        assert len(captured) == before
+        assert "Opened a fresh Gemini Web chat" in c4[0]["candidates"][0]["content"]["parts"][0]["text"]
+
+    asyncio.run(run())
+
+
+def test_timeout_skips_stop_turn_when_no_rename_needed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", False)
+    monkeypatch.setitem(srv.state.config, "auto_fallback_title_prefix", "")
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+    ext.url = "https://gemini.google.com/app/someconv123"
+    sent: List[Dict[str, Any]] = []
+
+    async def fake_ext_req(ext_obj, payload, timeout_s=15.0):
+        sent.append(payload)
+        return {"ok": True}
+
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_ext_req)
+
+    async def run():
+        res = await srv._apply_timeout_best_effort_title(
+            ext,
+            lifecycle_options=None,
+            ephemeral_req=False,
+            pre_turn_conv_id="",
+            post_conv_url="https://gemini.google.com/app/newconv123",
+            target_tab_id=10,
+            turn_done_tab_id=10,
+            started_fresh_chat=True,
+            auto_prompt_text="普通无前缀提问",
+        )
+        assert res == {}
+        assert sent == []
+
+    asyncio.run(run())
+
+
+def test_timeout_prefers_stop_turn_url_on_pinned_tab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", True)
+    monkeypatch.setitem(srv.state.config, "auto_title_timestamp", True)
+    monkeypatch.setattr(srv, "_format_title_timestamp", lambda now=None: "0101-2230")
+    srv.state.stamped_conv_ids.clear()
+
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+    ext.tab_id = 99
+    ext.url = "https://gemini.google.com/app/otherTabChat"
+    sent: List[Dict[str, Any]] = []
+
+    async def fake_ext_req(ext_obj, payload, timeout_s=15.0):
+        sent.append(payload)
+        if payload["type"] == "STOP_TURN":
+            return {
+                "type": "STOP_TURN_RESULT",
+                "ok": True,
+                "clickedStop": True,
+                "tabId": 10,
+                "url": "https://gemini.google.com/app/pinnednew999",
+            }
+        if payload["type"] == "RENAME_CONVERSATION":
+            return {"type": "CONVERSATION_RENAMED", "ok": True, "title": payload["title"]}
+        return {"ok": True}
+
+    async def fake_sleep(delay):
+        return None
+
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_ext_req)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    async def run():
+        res = await srv._apply_timeout_best_effort_title(
+            ext,
+            lifecycle_options=None,
+            ephemeral_req=False,
+            pre_turn_conv_id="",
+            post_conv_url="",
+            target_tab_id=10,
+            turn_done_tab_id=10,
+            started_fresh_chat=True,
+            auto_prompt_text="[Agy] 钉住标签页测试：内容",
+        )
+        assert res["title_locked"] == "[Agy·0101-2230] 钉住标签页测试"
+        assert res["title_locked_applied"] is True
+        ren = [p for p in sent if p["type"] == "RENAME_CONVERSATION"]
+        assert len(ren) == 1
+        assert ren[0]["conversationId"] == "pinnednew999"
+        assert ren[0]["targetTabId"] == 10
+
+    asyncio.run(run())
+
+
+def test_timeout_aborts_on_tab_id_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    _reset_bridge_state(tmp_path, monkeypatch)
+    monkeypatch.setitem(srv.state.config, "auto_lock_bracket_title", True)
+    ext = srv.ExtensionConnection(ws=None, client_id="c1", profile_id="default")  # type: ignore[arg-type]
+    sent: List[Dict[str, Any]] = []
+
+    async def fake_ext_req(ext_obj, payload, timeout_s=15.0):
+        sent.append(payload)
+        return {"ok": True}
+
+    monkeypatch.setattr(srv.state, "send_ext_request", fake_ext_req)
+
+    async def run():
+        res = await srv._apply_timeout_best_effort_title(
+            ext,
+            lifecycle_options=None,
+            ephemeral_req=False,
+            pre_turn_conv_id="",
+            post_conv_url="https://gemini.google.com/app/otherconv888",
+            target_tab_id=10,
+            turn_done_tab_id=99,
+            started_fresh_chat=True,
+            auto_prompt_text="[Agy] 串Tab拦截测试",
+        )
+        assert res == {}
+        assert sent == []
+
+    asyncio.run(run())

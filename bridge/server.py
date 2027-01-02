@@ -809,12 +809,19 @@ async def execute_web_turn(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 state.session.last_failed_prompt = prompt_text
+                pinned_mismatch = bool(
+                    isinstance(target_tab_id, int)
+                    and target_tab_id > 0
+                    and isinstance(ext.tab_id, int)
+                    and ext.tab_id > 0
+                    and target_tab_id != ext.tab_id
+                )
                 yield {
                     "kind": "error",
                     "code": "timeout",
                     "error": f"Bridge timed out after {int(timeout_s)}s.",
-                    "turn_done_url": str(ext.url or ""),
-                    "turn_done_tab_id": ext.tab_id,
+                    "turn_done_url": "" if pinned_mismatch else str(ext.url or ""),
+                    "turn_done_tab_id": target_tab_id if (isinstance(target_tab_id, int) and target_tab_id > 0) else ext.tab_id,
                 }
                 return
 
@@ -866,7 +873,22 @@ async def execute_web_turn(
                 err_msg = ev.get("error") or "Unknown Gemini Web error"
                 dispatch_phase = str(ev.get("dispatchPhase") or "")
                 raw_err_url = str(ev.get("url") or "").strip()
-                if raw_err_url:
+                err_tab_id = ev.get("tabId")
+                tab_conflicts_ext = bool(
+                    isinstance(err_tab_id, int)
+                    and err_tab_id > 0
+                    and isinstance(ext.tab_id, int)
+                    and ext.tab_id > 0
+                    and err_tab_id != ext.tab_id
+                )
+                pinned_mismatch = bool(
+                    isinstance(target_tab_id, int)
+                    and target_tab_id > 0
+                    and isinstance(ext.tab_id, int)
+                    and ext.tab_id > 0
+                    and target_tab_id != ext.tab_id
+                )
+                if raw_err_url and not tab_conflicts_ext:
                     ext.url = raw_err_url
                 state.session.last_failed_prompt = prompt_text
                 state.session.last_error = f"[{code}] {err_msg}"
@@ -875,8 +897,8 @@ async def execute_web_turn(
                     "code": code,
                     "error": err_msg,
                     "dispatch_phase": dispatch_phase,
-                    "turn_done_url": raw_err_url or str(ext.url or ""),
-                    "turn_done_tab_id": ev.get("tabId"),
+                    "turn_done_url": raw_err_url if raw_err_url else ("" if pinned_mismatch else str(ext.url or "")),
+                    "turn_done_tab_id": err_tab_id,
                 }
                 return
             elif ev_type == "TURN_DONE":
@@ -1638,6 +1660,36 @@ async def _apply_post_turn_lifecycle(
     return meta
 
 
+def _wrap_web_search_prompt(query: str) -> str:
+    prefix = (
+        "Use native Google Search to find accurate, up-to-date information and include clickable "
+        "Markdown citation links for your sources."
+    )
+    body = str(query or "").strip()
+    return f"{prefix}\n\n{body}" if body else prefix
+
+
+def _needs_post_turn_rename(
+    lifecycle_options: Optional[Dict[str, Any]],
+    started_fresh_chat: bool,
+    auto_prompt_text: str,
+) -> bool:
+    if lifecycle_options:
+        if lifecycle_options.get("ephemeral"):
+            return False
+        if str(lifecycle_options.get("title") or "").strip() or str(lifecycle_options.get("title_prefix") or "").strip():
+            return True
+    if not started_fresh_chat:
+        return False
+    auto_enabled = _is_enabled_flag(state.config.get("auto_lock_bracket_title", True), default=True)
+    if auto_enabled:
+        auto_title, auto_prefix = _extract_auto_bracket_title(auto_prompt_text)
+        if auto_title or auto_prefix:
+            return True
+    fallback_prefix = _format_fallback_prefix(str(state.config.get("auto_fallback_title_prefix") or ""))
+    return bool(fallback_prefix)
+
+
 async def _apply_timeout_best_effort_title(
     ext: ExtensionConnection,
     *,
@@ -1653,10 +1705,15 @@ async def _apply_timeout_best_effort_title(
     """On turn timeout, best-effort lock title if a new /app/<id> exists; never delete ephemeral chats."""
     if ephemeral_req:
         return {}
-    timeout_conv_id = _extract_conv_id(post_conv_url)
-    if not timeout_conv_id:
+    if not _needs_post_turn_rename(lifecycle_options, started_fresh_chat, auto_prompt_text):
         return {}
-    if started_fresh_chat and pre_turn_conv_id and timeout_conv_id == pre_turn_conv_id:
+    has_pinned_tab = isinstance(target_tab_id, int) and target_tab_id > 0
+    if has_pinned_tab and isinstance(turn_done_tab_id, int) and turn_done_tab_id > 0 and turn_done_tab_id != target_tab_id:
+        return {}
+    timeout_conv_id = _extract_conv_id(post_conv_url)
+    if not timeout_conv_id and not has_pinned_tab:
+        return {}
+    if timeout_conv_id and started_fresh_chat and pre_turn_conv_id and timeout_conv_id == pre_turn_conv_id and not has_pinned_tab:
         return {}
     safe_lc: Optional[Dict[str, Any]] = None
     if lifecycle_options:
@@ -1666,30 +1723,48 @@ async def _apply_timeout_best_effort_title(
         # Stop any stuck generation first: Gemini Web ignores/rolls back sidebar renames
         # while generation is still active (stopVisible=true), even if the dialog closes cleanly.
         stop_payload: Dict[str, Any] = {"type": "STOP_TURN"}
-        if isinstance(target_tab_id, int) and target_tab_id > 0:
+        if has_pinned_tab:
             stop_payload["targetTabId"] = target_tab_id
             stop_payload["strictTargetTab"] = True
+        effective_url = post_conv_url
+        effective_tab_id = turn_done_tab_id
         try:
             stop_resp = await state.send_ext_request(ext, stop_payload, timeout_s=5.0)
-            if isinstance(stop_resp, dict) and stop_resp.get("clickedStop"):
-                await asyncio.sleep(1.2)
+            if isinstance(stop_resp, dict):
+                stop_tab_id = stop_resp.get("tabId")
+                stop_tab_ok = not has_pinned_tab or (
+                    isinstance(stop_tab_id, int) and stop_tab_id > 0 and stop_tab_id == target_tab_id
+                )
+                stop_url = str(stop_resp.get("url") or "").strip()
+                if stop_url and stop_tab_ok:
+                    effective_url = stop_url
+                    if isinstance(stop_tab_id, int) and stop_tab_id > 0:
+                        effective_tab_id = stop_tab_id
+                if stop_resp.get("clickedStop"):
+                    await asyncio.sleep(1.2)
         except Exception as stop_exc:
-            logger.warning("Timeout pre-rename STOP_TURN failed for %s: %s", timeout_conv_id, stop_exc)
+            logger.warning("Timeout pre-rename STOP_TURN failed for %s: %s", timeout_conv_id or target_tab_id, stop_exc)
+
+        final_conv_id = _extract_conv_id(effective_url)
+        if not final_conv_id:
+            return {}
+        if started_fresh_chat and pre_turn_conv_id and final_conv_id == pre_turn_conv_id:
+            return {}
 
         return await _apply_post_turn_lifecycle(
             ext,
             lifecycle_options=safe_lc,
             ephemeral_started_fresh=False,
             pre_turn_conv_id=pre_turn_conv_id,
-            post_conv_url=post_conv_url,
+            post_conv_url=effective_url,
             target_tab_id=target_tab_id,
-            turn_done_tab_id=turn_done_tab_id,
+            turn_done_tab_id=effective_tab_id,
             started_fresh_chat=started_fresh_chat,
             auto_prompt_text=auto_prompt_text,
             verify_after_ms=1200,
         )
     except Exception as exc:
-        logger.warning("Timeout best-effort title lock exception for %s: %s", timeout_conv_id, exc)
+        logger.warning("Timeout best-effort title lock exception for %s: %s", timeout_conv_id or target_tab_id, exc)
         return {}
 
 
@@ -2254,10 +2329,27 @@ async def stream_turn_chunks(
             if not directive.arg and not parsed.images:
                 yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
                 return
-            # Fall through to send the remaining prompt
-            raw_user_turn_text = directive.arg
-            prompt_to_send = directive.arg
-            apply_prefix = _should_apply_prefix(None)
+            # Fall through to send the remaining prompt (unwrap stacked /raw, /web, or /mcp after /new)
+            nested = parse_slash_directive(directive.arg)
+            if nested.command == "raw":
+                raw_user_turn_text = nested.arg
+                prompt_to_send = nested.arg
+                apply_prefix = False
+            elif nested.command == "web":
+                raw_user_turn_text = nested.arg
+                prompt_to_send = _wrap_web_search_prompt(nested.arg)
+                apply_prefix = False
+            elif nested.command == "mcp":
+                raw_user_turn_text = nested.arg
+                prompt_to_send = nested.arg
+                apply_prefix = True
+            else:
+                raw_user_turn_text = directive.arg
+                prompt_to_send = directive.arg
+                apply_prefix = _should_apply_prefix(None)
+            if not raw_user_turn_text and not parsed.images:
+                yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
+                return
         # 5) /handoff or /handoff <next_prompt>
         elif directive.command == "handoff":
             yield build_gemini_chunk("> [Handoff: summarizing current chat before rolling over...]\n\n", model_version=model_alias)
@@ -2295,11 +2387,7 @@ async def stream_turn_chunks(
                 apply_prefix = False
             elif directive.command == "web":
                 raw_user_turn_text = directive.arg
-                prompt_to_send = (
-                    "Use native Google Search to find accurate, up-to-date information and include clickable "
-                    "Markdown citation links for your sources.\n\n"
-                    f"{directive.arg}"
-                )
+                prompt_to_send = _wrap_web_search_prompt(directive.arg)
                 apply_prefix = False
             elif directive.command == "mcp":
                 raw_user_turn_text = directive.arg

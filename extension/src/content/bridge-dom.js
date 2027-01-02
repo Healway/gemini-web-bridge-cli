@@ -3646,7 +3646,11 @@
       if (activeTurn) {
         activeTurn.cancel('Interrupted by user');
       }
-      sendResponse({ ok: true, clickedStop: clicked });
+      sendResponse({
+        ok: true,
+        clickedStop: clicked,
+        url: (typeof location !== 'undefined' && location.href) ? String(location.href) : ''
+      });
       return false;
     }
 
